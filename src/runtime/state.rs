@@ -2,6 +2,7 @@ use std::any::Any;
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::fmt;
+use std::hash::{Hash, Hasher};
 use std::marker::PhantomData;
 use std::rc::{Rc, Weak};
 use std::sync::Arc;
@@ -70,27 +71,14 @@ pub(crate) struct NodeLayout {
 
 /// A UI-thread handle to a View's committed layout, created by
 /// [`super::Scope::use_node_ref`]. Equality identifies the owning hook slot.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub struct NodeRef(pub(super) State<Option<NodeLayout>>);
 
 impl fmt::Debug for NodeRef {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("NodeRef")
-            .field("runtime", &self.0.runtime)
-            .field("slot", &self.0.slot)
-            .field("generation", &self.0.generation)
-            .finish()
+        self.0.identity(f.debug_struct("NodeRef"))
     }
 }
-
-impl PartialEq for NodeRef {
-    fn eq(&self, other: &Self) -> bool {
-        (self.0.runtime, self.0.slot, self.0.generation)
-            == (other.0.runtime, other.0.slot, other.0.generation)
-    }
-}
-
-impl Eq for NodeRef {}
 
 impl NodeRef {
     pub(crate) fn refresh(self, layout: Option<NodeLayout>) -> bool {
@@ -312,9 +300,14 @@ impl Drop for Store {
     }
 }
 
-/// A UI-thread state handle. Writes after unmount are ignored; reads panic.
+/// A UI-thread state handle. Writes after unmount are ignored; [`Self::get`]
+/// panics and [`Self::try_get`] returns `None`.
 /// A handle is `Copy + Send + Sync` even when its value is not. Access from
 /// any thread other than the owning UI thread panics.
+///
+/// Equality and hashing follow the handle's identity, not the value: the
+/// handles one `use_state` returns across renders are equal, and a remounted
+/// component's state is a different handle. They place no bound on `T`.
 pub struct State<T> {
     thread: ThreadId,
     runtime: u64,
@@ -327,6 +320,40 @@ impl<T> Copy for State<T> {}
 impl<T> Clone for State<T> {
     fn clone(&self) -> Self {
         *self
+    }
+}
+
+impl<T> State<T> {
+    // Runtime ids are unique across threads, so the thread adds nothing.
+    fn key(&self) -> (u64, usize, u64) {
+        (self.runtime, self.slot, self.generation)
+    }
+
+    fn identity(&self, mut f: fmt::DebugStruct<'_, '_>) -> fmt::Result {
+        f.field("runtime", &self.runtime)
+            .field("slot", &self.slot)
+            .field("generation", &self.generation)
+            .finish()
+    }
+}
+
+impl<T> PartialEq for State<T> {
+    fn eq(&self, other: &Self) -> bool {
+        self.key() == other.key()
+    }
+}
+
+impl<T> Eq for State<T> {}
+
+impl<T> Hash for State<T> {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.key().hash(state);
+    }
+}
+
+impl<T> fmt::Debug for State<T> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.identity(f.debug_struct("State"))
     }
 }
 
@@ -352,11 +379,20 @@ impl<T: 'static> State<T> {
     where
         T: Clone,
     {
-        let value = self
-            .resolve()
-            .expect("reading state after its component unmounted");
+        self.try_get()
+            .expect("reading state after its component unmounted")
+    }
+
+    /// Reads the current value, or returns `None` after the owner unmounts.
+    /// Access off the owning UI thread panics, as with [`Self::get`].
+    #[track_caller]
+    pub fn try_get(self) -> Option<T>
+    where
+        T: Clone,
+    {
+        let value = self.resolve()?;
         let value = value.value.borrow();
-        value.downcast_ref::<T>().expect("state type").clone()
+        Some(value.downcast_ref::<T>().expect("state type").clone())
     }
 
     /// Replaces the value, scheduling its owner when the value differs.
