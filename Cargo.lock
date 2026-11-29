@@ -67,7 +67,7 @@ dependencies = [
 
 [[package]]
 name = "ink-rs"
-version = "0.1.7"
+version = "0.1.8"
 dependencies = [
  "filedescriptor",
  "ink-rs-macros",
