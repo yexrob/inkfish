@@ -28,6 +28,15 @@ bingo selects text with the mouse in its full-screen TUI. Two things need the li
 - A node can carry both `background_color` and `tint_color`; the fill is painted, and the tint is applied after it.
 - The usual use is an absolutely positioned later sibling without children, over cells painted by earlier siblings. Test that shape.
 
+### Addition sent to the worker while it ran (2026-11-29)
+
+Also add `Styled::tint_inverse(bool)`. At 16 colours bingo's selection colour approximates to ANSI blue, and blue text on it disappears; bingo lights the selection with inverse there, so the library offers that drawing and does not decide it from the colour level alone.
+
+- `tint_inverse(true)` on a node flips `inverse` on the cells its box covers (glyphs, colours and other flags stay; blank cells get inverse; wide glyphs whole; ancestors' clip respected), at every colour level. It is not inherited.
+- `tint_color` keeps its rule: the background at the frame's level, and at `ColorLevel::None` it flips inverse.
+- A node with both: the colour is applied where a colour can be drawn and inverse is flipped once (not twice at `ColorLevel::None`).
+- Tests: `tint_inverse` over coloured text at `ColorLevel::Basic` keeps glyph and foreground and sets inverse; a cell that was inverse before comes out not inverse; both props together at `ColorLevel::None` flip once.
+
 ## Rows with soft-wrap marks
 
 - Public: `render_to_rows(element: impl Into<Element>, options: RenderOptions) -> Vec<Row>`, beside `render_to_string`, through the same runtime, layout and paint.

@@ -21,6 +21,7 @@ bingo 要在全屏界面里用鼠标拖动选中文字并复制（bingo 的决�
 Claude 按用户的授权（「ink-rs  eink-rs 都可以随时改+发版」）定：
 
 - `Styled` 加 `tint_color(impl Into<Option<Color>>)`。带它的节点在画自己的装饰时，把盒子盖住的、画好的格子的底色换成这个颜色，字形与别的样式不动；空的格子得到底色。宽字符的两格作为一个整体换。遵守祖先的裁剪。`ColorLevel::None` 之下颜色画不出来，改为翻转这些格子的 `inverse`。不传给子节点。
+- `Styled` 加 `tint_inverse(bool)`：翻转盒子盖住的格子的 `inverse`，在每个颜色级别下如此。16 色之下 bingo 的选区颜色近似成 ANSI 蓝，蓝色的字在上面看不见，bingo 在那里用反色；库给出这个画法，不由颜色级别替应用定。两个属性并用时，`ColorLevel::None` 之下翻转一次。
 - 加 `render_to_rows(element, RenderOptions) -> Vec<Row>`，与 `render_to_string` 同一条路，结果是每个屏幕行的纯文字与软折行标记：`Row { text, soft: Vec<Soft> }`，`Soft { column, width, space }`。一条标记说：这一行从 `column` 起、宽 `width` 的那个文字盒子里的字，接着上一行同一个盒子里的字；`space` 是 `true` 时折行处吃掉了空白（接回去时补一个空格），是 `false` 时是把一个长词或没有空白的一串字切开（两行相接，中间不补字）。一行上有几个文字盒子续行时各有一条。
 - 标记在离屏的这条路上收集；运行中的应用的帧不带它，差量输出不变。
 - 函数式的 `Transform` 之下的文字不给标记（变换可以改行数）。截断的几种 `TextWrap` 每个源行一行，没有标记。
