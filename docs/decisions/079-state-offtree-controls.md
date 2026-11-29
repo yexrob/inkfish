@@ -1,8 +1,8 @@
 # State 的同一性、渲染当中的树外渲染、带着 context 的树外渲染、文字里的控制字节
 
 - 日期：2026-11-29
-- 状态：实施中
-- 提交：无
+- 状态：已实施
+- 提交：`64a3b0d` feat(state)；`07815b6` fix(runtime)；`b7253f2` feat(context)；`bf73ca4` feat(input)
 - Brief：[state-offtree-controls](briefs/state-offtree-controls.md)
 
 ## 背景
@@ -34,3 +34,19 @@ Claude 按用户的授权（上面的原话）定：
 ## 方案
 
 一个 Claude 子 agent（opus），worktree 在 `<scratchpad>/ink-wt-079`，分支 `wt/state-offtree-controls`。brief 见 [state-offtree-controls](briefs/state-offtree-controls.md)。验收同 078：fmt、两组 feature 的 clippy 与测试、`cargo doc` 带 `-D warnings`。主 agent review、合入，之后发 0.1.8（记录 080）。
+
+## 结果
+
+- 四个提交在 worktree 里做完，快进合入 main。本地：fmt、两组 feature 的 clippy、默认 feature 1421 个与 `--no-default-features` 1386 个测试、`cargo doc` 带 `-D warnings` 通过。新测试 `tests/state.rs`、`tests/offtree_render.rs`、`tests/input_control_bytes.rs`；其中“内层的树在 effect 里写自己的状态”与 `ab\x18cd` 两个在旧代码上失败。
+- 公开的 API：
+  - `State<T>` 实现 `PartialEq`、`Eq`、`Hash`、`Debug`，按 runtime、slot、generation 比较，对 `T` 没有约束；`State::try_get(self) -> Option<T>`。
+  - `Scope::contexts(&self) -> ContextSnapshot`；`ContextSnapshot`（`Clone`、`PartialEq`）有 `provide(&self, child) -> Element` 与 `without::<T>(self) -> Self`。
+- 与 brief 不同的地方：
+  - 渲染当中的检查：线程上的 `RENDER_DEPTH` 删掉，每个 runtime 的 `Store` 记自己的渲染层数。输出与焦点的写入，检查排在查到 runtime 之后，写给一个不存在的 runtime 不 panic。
+  - 快照共享值、不复制：provider 在值变化时换掉 `Rc`，不在原处改。两个快照在类型相同、值相等时相等，放进 props 的快照在值没变时不引起重渲染。
+  - `provide` 在活的树里：值变了时通知读者；类型的集合变了时 `child` 重新挂载（内部的组件以类型序列的 64 位哈希为 key）。`without` 在活的树里挡不住真实祖先提供的值，文档写明。
+  - 树外的树在 `use_effect` 里写的状态不出现在这一次的行里（passive effect 在取帧之后运行，与 `render_to_string` 一致）；`use_layout_effect` 里写的出现。
+  - `abc\r` 在这之前是拆开的；这一次补上的是其余的控制字节（Ctrl+字母、LF、NUL 等）。
+- 留着的：树外的树不继承调用处 `View` 的背景色（它不在 context 链上），窗口大小取 `RenderOptions` 的。
+- 发版在记录 [080](080-release-0-1-8.md)。
+
