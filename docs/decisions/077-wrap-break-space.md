@@ -1,8 +1,8 @@
 # 折行处的空格不移到下一行行首
 
 - 日期：2026-11-29
-- 状态：实施中
-- 提交：无
+- 状态：已实施
+- 提交：`b17cf83` docs: add record 077 for the space at a wrap break；`8b95170` fix(text): a wrap break consumes the spaces at it
 - Brief：[wrap-break-space](briefs/wrap-break-space.md)
 
 ## 背景
@@ -58,3 +58,12 @@ Claude 子 agent 自己实施，不派 worker。
 - `wrap_line`：非 `Hard` 时，行宽达到列数遇到分隔符，跳过这个分隔符，不开新行；下一个有宽度的单词按现有规则发现放不下，开新行。
 - 测试（`src/text/wrap/tests.rs`）：正好写满、差一列写满、折行处两个空格、单独带样式的空格落在折行处、中日韩文字写满后折行、超长单词硬断到行尾后折行、文本末尾的空格落在折行处；保持不变的行首空格、硬换行后的空格、行内连续空格、`Hard`。Ink 的 `wraps_text` 改期望，ink-tests.md 记差异。
 - 检查同 CI（`.github/workflows`）：`cargo fmt --all --check`；`cargo clippy --workspace --all-targets [--no-default-features] -- -D warnings`；`cargo test --workspace --all-targets [--no-default-features]`。
+
+## 结果
+
+- `8b95170`：`wrap_line` 在行宽达到列数时跳过分隔符（`Hard` 除外），不开新行；下一个有宽度的单词按原规则开行。代码改动 7 行。
+- 复现：改动前 `a_break_after_an_exactly_full_row_drops_the_space` 失败，输出 `"…Read it\n before changing it"`，与 bingo 看到的相同。
+- 新测试 9 个，在 `src/text/wrap/tests.rs`，覆盖方案列出的情况。
+- 移植的 Ink 测试改了 3 个期望，见 [ink-tests.md](../ink-tests.md) 的「折行处的空格」：`wrap-text.tsx` 的 `wraps text`、`border-backgrounds.tsx` 的 `vertical border background does not bleed into content rows`、`text.tsx` 的 `expanded tabs participate in text wrapping`。最后一个是制表符展开的空格落在折行处，按本记录的规则一起吃掉，第二行由 `   B` 变为 `B`。原来「Ink 期望中反直觉的行为」里单个空格那一行的说明删掉，[design.md](../design.md) 的断行一条写明偏离。
+- 检查（同 CI）：`cargo fmt --all --check` 0；`cargo clippy --workspace --all-targets -- -D warnings` 0，加 `--no-default-features` 0；`cargo test --workspace --all-targets` 0（1366 通过，3 忽略），加 `--no-default-features` 0（1333 通过，3 忽略）；`cargo test --workspace --doc` 0。
+- 偏离 brief：折行处有多个空格时全部吃掉，不只吃一个，理由见决策。没有推送，没有改版本。
