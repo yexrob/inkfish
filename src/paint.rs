@@ -2,13 +2,17 @@ use taffy::{NodeId, Point};
 
 use crate::components::TextStyle;
 use crate::host::{HostTree, LineTransform, text_style};
+use crate::render::Soft;
 use crate::style::BorderSide;
 use crate::text::styled::{self, CharStyle, StyledChar, StyledLine, StyledText};
 use crate::text::width::{grapheme_width, is_default_ignorable};
-use crate::text::wrap::wrap_text;
+use crate::text::wrap::wrap_rows;
 use crate::{Color, ColorLevel, Display, Overflow, Style};
 
+mod soft;
 mod tint;
+
+pub(crate) use soft::Marks;
 
 /// Continuations belong to the preceding glyph, not to an empty string cell.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -54,6 +58,15 @@ impl Frame {
 
 pub(crate) fn serialize_row(row: &[Cell]) -> String {
     styled::serialize(&row_to_line(row))
+}
+
+/// The graphemes of a row without styles, trimmed as [`serialize_row`]
+/// trims them.
+pub(crate) fn row_text(row: &[Cell]) -> String {
+    row_to_line(row)
+        .iter()
+        .map(|cell| cell.grapheme.as_str())
+        .collect()
 }
 
 fn row_to_line(row: &[Cell]) -> StyledLine {
@@ -137,6 +150,14 @@ fn slice(line: &StyledLine, from: i32, to: i32) -> StyledLine {
     result
 }
 
+/// The columns [`write_row`] gives a line.
+fn painted_width(line: &StyledLine) -> usize {
+    line.iter()
+        .filter(|cell| !cell.grapheme.chars().all(is_default_ignorable))
+        .map(|cell| cell.width.max(1))
+        .sum()
+}
+
 /// Clear every cell of an old glyph when a write touches one of its columns.
 fn clear_glyph(row: &mut [Cell], column: usize) {
     if column >= row.len() {
@@ -186,6 +207,28 @@ fn write_row(row: &mut Vec<Cell>, mut x: i32, line: &StyledLine) {
     }
 }
 
+/// Where line `index` of a text at `origin` lands: its row, its first
+/// column and the part `clip` keeps. `None` when the clip hides the row.
+fn place(
+    origin: Point<i32>,
+    index: usize,
+    line: &StyledLine,
+    clip: Clip,
+) -> Option<(usize, i32, StyledLine)> {
+    let y = origin.y + index as i32;
+    if y < 0 || clip.y.is_some_and(|(start, end)| y < start || y >= end) {
+        return None;
+    }
+    let (x, line) = match clip.x {
+        Some((start, end)) => (
+            origin.x.max(start),
+            slice(line, (start - origin.x).max(0), end - origin.x),
+        ),
+        None => (origin.x, line.clone()),
+    };
+    Some((y as usize, x, line))
+}
+
 fn write(
     output: &mut [Vec<Cell>],
     origin: Point<i32>,
@@ -197,20 +240,11 @@ fn write(
         return;
     }
     for (index, line) in lines.iter().enumerate() {
-        let y = origin.y + index as i32;
-        if y < 0 || clip.y.is_some_and(|(start, end)| y < start || y >= end) {
-            continue;
-        }
-        let Some(row) = output.get_mut(y as usize) else {
+        let Some((y, x, line)) = place(origin, index, line, clip) else {
             continue;
         };
-        let (x, line) = if let Some((start, end)) = clip.x {
-            (
-                origin.x.max(start),
-                slice(line, (start - origin.x).max(0), end - origin.x),
-            )
-        } else {
-            (origin.x, line.clone())
+        let Some(row) = output.get_mut(y) else {
+            continue;
         };
         // Ink output.ts transforms after clipping, with the original line index.
         let transformed = transform.map_or_else(
@@ -222,7 +256,24 @@ fn write(
     }
 }
 
-pub(crate) fn paint(tree: &HostTree, root: NodeId, level: ColorLevel) -> Frame {
+/// A grid being painted, and the soft-wrap marks collected beside it when
+/// the caller asks for them.
+struct Target<'a> {
+    cells: &'a mut [Vec<Cell>],
+    marks: Option<&'a mut Vec<(usize, Soft)>>,
+}
+
+/// Paints the tree. With `marks`, the soft-wrap marks of this frame replace
+/// their contents.
+pub(crate) fn paint(
+    tree: &HostTree,
+    root: NodeId,
+    level: ColorLevel,
+    mut marks: Option<&mut Marks>,
+) -> Frame {
+    if let Some(marks) = marks.as_deref_mut() {
+        *marks = Marks::default();
+    }
     let (layout, _) = crate::layout::get(tree, root, Point::ZERO);
     let mut frame = Frame {
         live: grid(layout.size.width, layout.size.height),
@@ -234,7 +285,10 @@ pub(crate) fn paint(tree: &HostTree, root: NodeId, level: ColorLevel) -> Frame {
         root,
         Offset::default(),
         Clip::default(),
-        &mut frame.live,
+        &mut Target {
+            cells: &mut frame.live,
+            marks: marks.as_deref_mut().map(|marks| &mut marks.live),
+        },
         level,
         true,
     );
@@ -260,7 +314,10 @@ pub(crate) fn paint(tree: &HostTree, root: NodeId, level: ColorLevel) -> Frame {
                 ..Offset::default()
             },
             Clip::default(),
-            &mut frame.static_lines,
+            &mut Target {
+                cells: &mut frame.static_lines,
+                marks: marks.map(|marks| &mut marks.static_lines),
+            },
             level,
             false,
         );
@@ -299,7 +356,7 @@ fn walk(
     node: NodeId,
     offset: Offset,
     clip: Clip,
-    output: &mut [Vec<Cell>],
+    target: &mut Target,
     level: ColorLevel,
     skip_static: bool,
 ) {
@@ -321,18 +378,19 @@ fn walk(
             - layout.border.left
             - layout.border.right)
             .max(0.0) as usize;
-        let wrapped;
-        let lines = if natural.width > width {
-            wrapped = wrap_text(lines, width, text.wrap);
-            &wrapped
-        } else {
-            lines
-        };
-        write(output, origin, lines, clip, Some(&text.transform));
+        let wrapped = (natural.width > width).then(|| wrap_rows(lines, width, text.wrap));
+        let rows = wrapped.as_ref().map_or(lines, |wrapped| &wrapped.rows);
+        write(target.cells, origin, rows, clip, Some(&text.transform));
+        // A function transform can change the number of rows.
+        if let (Some(marks), Some(wrapped), LineTransform::Style(_)) =
+            (target.marks.as_deref_mut(), &wrapped, &text.transform)
+        {
+            soft::mark(marks, target.cells.len(), origin, wrapped, clip);
+        }
         return;
     }
     decoration(
-        output,
+        target.cells,
         origin,
         layout.size.width as i32,
         layout.size.height as i32,
@@ -342,7 +400,7 @@ fn walk(
     );
     if let Some(tint) = tint::Tint::of(style, level) {
         tint.paint(
-            output,
+            target.cells,
             origin,
             layout.size.width as i32,
             layout.size.height as i32,
@@ -367,7 +425,7 @@ fn walk(
         layout: absolute,
     };
     for &child in tree.children(node) {
-        walk(tree, child, offset, clip, output, level, skip_static);
+        walk(tree, child, offset, clip, target, level, skip_static);
     }
 }
 

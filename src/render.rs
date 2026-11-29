@@ -2,6 +2,10 @@ use std::time::Instant;
 
 use crate::{ColorLevel, Element, runtime::Runtime};
 
+mod rows;
+
+pub use rows::{Row, Soft, render_to_rows};
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RenderOptions {
     /// Width of the virtual terminal.

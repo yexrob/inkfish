@@ -8,6 +8,8 @@
 //! [`measure_element`] to read the latest committed layout in integer cells.
 //! [`render_to_string`] mounts a tree, settles layout effects, paints one
 //! frame, runs passive effects and unmounts with cleanup.
+//! [`render_to_rows`] renders the same way and returns plain rows with marks
+//! for the rows that continue wrapped text.
 //! [`testing::render`] keeps a tree mounted, records presented frames and
 //! exposes rerender, settle, input and clock advance operations without
 //! terminal I/O.
@@ -77,7 +79,7 @@ pub use error::{Error, PanicError, PanicLocation};
 pub use ink_rs_macros::{Props, rsx};
 pub use input::kitty::{KittyFlags, KittyKeyboard};
 pub use input::{KeyEvent, KeyEventType, MouseButton, MouseEvent, MouseKind, MouseTracking};
-pub use render::{RenderOptions, render_to_string};
+pub use render::{RenderOptions, Row, Soft, render_to_rows, render_to_string};
 pub use runtime::{
     AlreadySuspended, Animation, AnimationOptions, AppHandle, BoxMetrics, CursorPosition,
     ElementMetrics, FocusManager, FocusOptions, Graphics, GraphicsSupport, NodeRef, OutputStream,

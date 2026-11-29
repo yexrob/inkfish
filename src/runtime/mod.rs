@@ -398,6 +398,8 @@ pub(crate) struct Runtime {
     pub(crate) catch: bool,
     overview: bool,
     overview_element: Option<Element>,
+    /// Soft-wrap marks of the last paint, collected when set.
+    marks: Option<paint::Marks>,
 }
 
 impl Runtime {
@@ -439,7 +441,17 @@ impl Runtime {
             catch: false,
             overview: false,
             overview_element: None,
+            marks: None,
         }
+    }
+
+    /// Paints collect soft-wrap marks from here on.
+    pub(crate) fn collect_marks(&mut self) {
+        self.marks = Some(paint::Marks::default());
+    }
+
+    pub(crate) fn take_marks(&mut self) -> Option<paint::Marks> {
+        self.marks.take()
     }
 
     pub(crate) fn resize(&mut self, size: WindowSize) {
@@ -675,7 +687,12 @@ impl Runtime {
         // Static item retirement invalidates layout even without another commit.
         // A clean tree hits taffy's root cache without laying out descendants.
         layout::compute(&mut self.tree, self.root);
-        let mut frame = paint::paint(&self.tree, self.root, self.options.color_level);
+        let mut frame = paint::paint(
+            &self.tree,
+            self.root,
+            self.options.color_level,
+            self.marks.as_mut(),
+        );
         frame.static_changed = std::mem::take(&mut self.static_changed);
         frame
     }
