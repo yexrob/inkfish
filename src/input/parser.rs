@@ -262,14 +262,17 @@ fn escape_sequence_len(input: &str) -> Option<usize> {
     }
 }
 
+/// Splits a run of text without ESC at each C0 control byte and DEL. Each
+/// byte becomes an event of its own, which key parsing reads as the key that
+/// byte is when it arrives alone (Enter, Tab, Backspace, Ctrl+letter).
 fn split_control_bytes(text: &str, events: &mut Vec<InputEvent>) {
     let mut start = 0;
     for (index, byte) in text.bytes().enumerate() {
-        // BS, DEL and Ctrl+C reach key handling as individual events
-        // (src/input-parser.ts:185-210). Ink keeps CR and TAB inside text runs
-        // for pasted text; splitting them keeps Enter and Tab keys read together
-        // apart, and bracketed paste keeps pasted text whole.
-        if matches!(byte, 0x7f | 0x08 | 0x03 | b'\r' | b'\t') {
+        // Ink splits BS, DEL and Ctrl+C (src/input-parser.ts:185-210) and keeps
+        // other controls inside text runs for pasted text. Splitting each one
+        // keeps keys read in one chunk apart; bracketed paste keeps pasted
+        // text whole.
+        if byte.is_ascii_control() {
             if start < index {
                 events.push(InputEvent::Text(text[start..index].into()));
             }

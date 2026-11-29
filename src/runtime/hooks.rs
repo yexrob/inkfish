@@ -118,8 +118,10 @@ impl Scope<'_> {
     }
 
     /// Handles input while `active`, enabling raw mode through a passive effect.
-    /// The handler receives text and key identity/modifiers; text runs and paste
-    /// fallback stay one call, while functional keys may carry empty text.
+    /// The handler receives text and key identity/modifiers. A run of printable
+    /// text is one call; each control byte read with it (CR, TAB, DEL, Ctrl+letter)
+    /// is a call of its own with the key it is when read alone. Paste fallback
+    /// stays one call, and functional keys may carry empty text.
     /// Calls use the handler from the latest render, in registration order.
     /// With [`crate::Options::exit_on_ctrl_c`] enabled, Ctrl+C presses and repeats
     /// exit without reaching the handler; releases reach it.

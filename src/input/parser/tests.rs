@@ -588,6 +588,17 @@ fn splits_tab_from_text() {
     );
 }
 
+// Splitting a fixed list of bytes left Ctrl+letters and LF inside text runs.
+#[test]
+fn splits_every_c0_control_byte_from_text() {
+    assert_eq!(
+        parse_chunks(&["a\x01b\nc\x1fd"]),
+        ["a", "\x01", "b", "\n", "c", "\x1f", "d"]
+            .map(|text| InputEvent::Text(text.into()))
+            .to_vec()
+    );
+}
+
 #[test]
 fn assembles_csi_sequence_from_single_byte_chunks() {
     let mut parser = InputParser::default();
