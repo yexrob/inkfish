@@ -8,6 +8,8 @@ use crate::text::width::{grapheme_width, is_default_ignorable};
 use crate::text::wrap::wrap_text;
 use crate::{Color, ColorLevel, Display, Overflow, Style};
 
+mod tint;
+
 /// Continuations belong to the preceding glyph, not to an empty string cell.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Cell {
@@ -19,6 +21,13 @@ impl Cell {
     fn style(&self) -> &CharStyle {
         match self {
             Self::Glyph(cell) => &cell.style,
+            Self::Continuation(style) => style,
+        }
+    }
+
+    fn style_mut(&mut self) -> &mut CharStyle {
+        match self {
+            Self::Glyph(cell) => &mut cell.style,
             Self::Continuation(style) => style,
         }
     }
@@ -331,6 +340,15 @@ fn walk(
         level,
         clip,
     );
+    if let Some(tint) = tint::Tint::of(style, level) {
+        tint.paint(
+            output,
+            origin,
+            layout.size.width as i32,
+            layout.size.height as i32,
+            clip,
+        );
+    }
     let clip = clip.intersect(Clip {
         x: (style.overflow_x.or(style.overflow) == Some(Overflow::Hidden)).then_some((
             origin.x + layout.border.left as i32,

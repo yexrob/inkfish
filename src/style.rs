@@ -43,6 +43,8 @@ pub struct Style {
     pub(crate) content_offset_x: i16,
     pub(crate) content_offset_y: i16,
     pub(crate) background_color: Option<Color>,
+    pub(crate) tint_color: Option<Color>,
+    pub(crate) tint_inverse: bool,
 }
 
 /// Ink's `<Box>` defaults: a row that does not grow, shrinks, and does not
@@ -85,6 +87,8 @@ impl Default for Style {
             content_offset_x: 0,
             content_offset_y: 0,
             background_color: None,
+            tint_color: None,
+            tint_inverse: false,
         }
     }
 }
@@ -360,5 +364,18 @@ pub trait Styled: Sized {
         /// Fills the box, and is inherited by descendant text that sets no
         /// background of its own.
         background_color(impl Into<Option<Color>>) => |s, v| s.background_color = v.into();
+        /// Gives the cells painted before this box, where the box covers
+        /// them, this background, at the frame's color level. Glyphs,
+        /// foreground and the other style flags stay, and a wide glyph
+        /// changes whole. With [`ColorLevel::None`](crate::ColorLevel::None)
+        /// it flips `inverse` in place of the background. Applied after the
+        /// box's own fill and border; children paint over it, and it is not
+        /// inherited.
+        tint_color(impl Into<Option<Color>>) => |s, v| s.tint_color = v.into();
+        /// Flips `inverse` on the cells painted before this box, where the
+        /// box covers them, at every color level, keeping glyphs, colors and
+        /// the other flags. Combined with [`tint_color`](Styled::tint_color),
+        /// `inverse` flips once. Not inherited.
+        tint_inverse(bool) => |s, v| s.tint_inverse = v;
     }
 }
