@@ -40,6 +40,7 @@ pub(crate) use animation::keep_slot;
 pub use animation::{Animation, AnimationOptions};
 pub use app_handle::{AlreadySuspended, AppHandle};
 pub(crate) use app_handle::{ExitResult, UpdateQueue, Wake};
+pub use context::ContextSnapshot;
 pub use focus::{FocusManager, FocusOptions};
 pub use graphics::{Graphics, GraphicsSupport};
 pub use hooks::Scope;

@@ -81,9 +81,9 @@ pub use input::kitty::{KittyFlags, KittyKeyboard};
 pub use input::{KeyEvent, KeyEventType, MouseButton, MouseEvent, MouseKind, MouseTracking};
 pub use render::{RenderOptions, Row, Soft, render_to_rows, render_to_string};
 pub use runtime::{
-    AlreadySuspended, Animation, AnimationOptions, AppHandle, BoxMetrics, CursorPosition,
-    ElementMetrics, FocusManager, FocusOptions, Graphics, GraphicsSupport, NodeRef, OutputStream,
-    OutputWriter, Scope, State, WindowSize, component, measure_element,
+    AlreadySuspended, Animation, AnimationOptions, AppHandle, BoxMetrics, ContextSnapshot,
+    CursorPosition, ElementMetrics, FocusManager, FocusOptions, Graphics, GraphicsSupport, NodeRef,
+    OutputStream, OutputWriter, Scope, State, WindowSize, component, measure_element,
 };
 pub use style::{
     AlignContent, AlignItems, AlignSelf, Dimension, Display, FlexDirection, FlexWrap, Inset,

@@ -4,7 +4,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use super::animation::{Animation, AnimationOptions, Subscription, Values};
-use super::context::{Contexts, Provider};
+use super::context::{ContextSnapshot, Contexts, Provider, Shared};
 use super::focus::{FocusManager, FocusOptions, FocusRegistration};
 use super::input::{Handler, InputHandler, MouseHandler, PasteHandler, Registration};
 use super::output::{CursorCleanup, CursorDeclaration, CursorPosition, OutputStream, OutputWriter};
@@ -422,19 +422,50 @@ impl Scope<'_> {
     /// A changed value schedules mounted readers, including those beneath
     /// components with equal props, for the same commit. Equal values do not.
     pub fn provide<T: Clone + PartialEq + 'static>(&mut self, value: T) {
-        let kind = Kind::Provide(TypeId::of::<T>());
-        let position = self.position(kind);
-        if position == self.hooks.len() {
-            self.hooks.push(Hook {
-                kind,
-                value: Value::Provide(Provider::new(value)),
-            });
-        } else {
-            let Value::Provide(provider) = &self.hooks[position].value else {
-                unreachable!()
-            };
-            provider.update(value);
+        let kind = TypeId::of::<T>();
+        match self.provider(kind) {
+            Some(provider) => provider.update(value),
+            None => self.push_provider(kind, Provider::new(value)),
         }
+    }
+
+    pub(super) fn provide_shared(&mut self, kind: TypeId, value: &Shared) {
+        match self.provider(kind) {
+            Some(provider) => provider.update_shared(value),
+            None => self.push_provider(kind, Provider::shared(value.clone())),
+        }
+    }
+
+    /// This position's provider, or `None` on mount.
+    fn provider(&mut self, kind: TypeId) -> Option<Rc<Provider>> {
+        let position = self.position(Kind::Provide(kind));
+        let Value::Provide(provider) = &self.hooks.get(position)?.value else {
+            unreachable!()
+        };
+        Some(provider.clone())
+    }
+
+    fn push_provider(&mut self, kind: TypeId, provider: Rc<Provider>) {
+        self.hooks.push(Hook {
+            kind: Kind::Provide(kind),
+            value: Value::Provide(provider),
+        });
+    }
+
+    /// Captures the contexts a child of this component sees at this point:
+    /// those of its ancestors, and those this render has provided before the
+    /// call, the last call for a type winning. The snapshot shares the values;
+    /// it does not clone them. Pass it to [`ContextSnapshot::provide`] at the
+    /// root of an off-tree render, so that tree's [`Self::use_context`] reads
+    /// what a child here would.
+    pub fn contexts(&self) -> ContextSnapshot {
+        let own = self.hooks[..self.cursor].iter().rev().filter_map(|hook| {
+            match (hook.kind, &hook.value) {
+                (Kind::Provide(kind), Value::Provide(provider)) => Some((kind, provider.current())),
+                _ => None,
+            }
+        });
+        ContextSnapshot::capture(own, self.contexts)
     }
 
     /// Clones the nearest ancestor's value of this type, or returns `None`.

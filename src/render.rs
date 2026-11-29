@@ -34,6 +34,9 @@ impl Default for RenderOptions {
 /// A component may call this in its render. The tree mounts on a runtime of
 /// its own: its effects may write its own state, while a write to the calling
 /// runtime's state panics in debug builds as any write during that render does.
+/// The tree does not see the caller's contexts; wrap it in
+/// [`Scope::contexts`](crate::Scope::contexts) and
+/// [`ContextSnapshot::provide`](crate::ContextSnapshot::provide) to hand them over.
 ///
 /// [`Static`]: crate::Static
 pub fn render_to_string(element: impl Into<Element>, options: RenderOptions) -> String {
