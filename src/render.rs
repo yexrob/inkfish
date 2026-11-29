@@ -31,6 +31,10 @@ impl Default for RenderOptions {
 /// is captured, so their state updates do not change the returned string.
 /// Unmount runs effect cleanups, including when rendering unwinds.
 ///
+/// A component may call this in its render. The tree mounts on a runtime of
+/// its own: its effects may write its own state, while a write to the calling
+/// runtime's state panics in debug builds as any write during that render does.
+///
 /// [`Static`]: crate::Static
 pub fn render_to_string(element: impl Into<Element>, options: RenderOptions) -> String {
     let mut runtime = Runtime::new(element.into(), options);

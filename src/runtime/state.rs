@@ -136,7 +136,6 @@ pub(super) struct BoxReader {
 
 thread_local! {
     static REGISTRY: RefCell<HashMap<u64, Weak<Store>>> = RefCell::new(HashMap::new());
-    static RENDER_DEPTH: Cell<usize> = const { Cell::new(0) };
 }
 static NEXT_RUNTIME: AtomicU64 = AtomicU64::new(1);
 
@@ -144,26 +143,20 @@ pub(super) fn resolve_store(id: u64) -> Option<Rc<Store>> {
     REGISTRY.with(|registry| registry.borrow().get(&id).and_then(Weak::upgrade))
 }
 
-#[track_caller]
-pub(super) fn assert_not_rendering() {
-    debug_assert!(
-        RENDER_DEPTH.with(|depth| depth.get() == 0),
-        "state and output writes during render are forbidden"
-    );
-}
-
-pub(super) struct RenderGuard;
+/// Marks its runtime as rendering until dropped. The mark belongs to the
+/// runtime: an off-tree render started inside a render has its own.
+pub(super) struct RenderGuard(Rc<Store>);
 
 impl RenderGuard {
-    pub(super) fn enter() -> Self {
-        RENDER_DEPTH.with(|depth| depth.set(depth.get() + 1));
-        Self
+    pub(super) fn enter(store: &Rc<Store>) -> Self {
+        store.rendering.set(store.rendering.get() + 1);
+        Self(store.clone())
     }
 }
 
 impl Drop for RenderGuard {
     fn drop(&mut self) {
-        RENDER_DEPTH.with(|depth| depth.set(depth.get() - 1));
+        self.0.rendering.set(self.0.rendering.get() - 1);
     }
 }
 
@@ -193,6 +186,8 @@ pub(super) struct Store {
     pub(super) animation: RefCell<super::animation::AnimationState>,
     pub(super) destination: RefCell<Option<Rc<dyn WriteDestination>>>,
     pub(super) unmounting: Cell<bool>,
+    /// Open [`RenderGuard`]s of this runtime.
+    rendering: Cell<usize>,
     slots: RefCell<Vec<Slot>>,
     free: RefCell<Vec<usize>>,
 }
@@ -233,6 +228,7 @@ impl Store {
             animation: RefCell::default(),
             destination: RefCell::new(None),
             unmounting: Cell::new(false),
+            rendering: Cell::new(0),
             slots: RefCell::new(Vec::new()),
             free: RefCell::new(Vec::new()),
         });
@@ -242,6 +238,16 @@ impl Store {
                 .insert(store.id, Rc::downgrade(&store))
         });
         store
+    }
+
+    /// Debug builds panic on a state, focus or output write of this runtime
+    /// while it renders.
+    #[track_caller]
+    pub(super) fn assert_not_rendering(&self) {
+        debug_assert!(
+            self.rendering.get() == 0,
+            "state and output writes during render are forbidden"
+        );
     }
 
     pub(super) fn check_box_readers(&self) {
@@ -359,18 +365,40 @@ impl<T> fmt::Debug for State<T> {
 
 impl<T: 'static> State<T> {
     #[track_caller]
-    fn resolve(self) -> Option<Rc<StateValue>> {
+    fn store(self) -> Option<Rc<Store>> {
         assert_eq!(
             self.thread,
             thread::current().id(),
             "state access off the UI thread"
         );
-        let store = resolve_store(self.runtime)?;
+        resolve_store(self.runtime)
+    }
+
+    fn value(self, store: &Store) -> Option<Rc<StateValue>> {
         let slots = store.slots.borrow();
         let slot = slots.get(self.slot)?;
         (slot.generation == self.generation)
             .then(|| slot.value.clone())
             .flatten()
+    }
+
+    #[track_caller]
+    fn resolve(self) -> Option<Rc<StateValue>> {
+        let store = self.store()?;
+        self.value(&store)
+    }
+
+    /// The store and value a write reaches, or `None` when the write is ignored.
+    #[track_caller]
+    fn writable(self) -> Option<(Rc<Store>, Rc<StateValue>)> {
+        let store = self.store()?;
+        store.assert_not_rendering();
+        // The slot outlives unmount until passive cleanups have run; React
+        // ignores updates to unmounted components.
+        let value = self
+            .value(&store)
+            .filter(|value| value.dirty.mounted.get())?;
+        Some((store, value))
     }
 
     /// Reads the current value. Panics after the owner unmounts.
@@ -396,18 +424,15 @@ impl<T: 'static> State<T> {
     }
 
     /// Replaces the value, scheduling its owner when the value differs.
+    /// Debug builds panic when the owning runtime is rendering.
     #[track_caller]
     pub fn set(self, next: T)
     where
         T: PartialEq,
     {
-        assert_not_rendering();
-        let Some(value) = self.resolve() else { return };
-        // The slot outlives unmount until passive cleanups have run; React
-        // ignores updates to unmounted components.
-        if !value.dirty.mounted.get() {
+        let Some((store, value)) = self.writable() else {
             return;
-        }
+        };
         let previous = {
             let mut current = value.value.borrow_mut();
             if *current.downcast_ref::<T>().expect("state type") == next {
@@ -416,24 +441,19 @@ impl<T: 'static> State<T> {
             std::mem::replace(&mut *current, Box::new(next))
         };
         value.dirty.mark();
-        if let Some(store) = resolve_store(self.runtime) {
-            store.queue.notify();
-        }
+        store.queue.notify();
         drop(previous);
     }
 
     /// Mutates the value and schedules its owner, without an equality check.
+    /// Debug builds panic when the owning runtime is rendering.
     #[track_caller]
     pub fn update(self, f: impl FnOnce(&mut T)) {
-        assert_not_rendering();
-        let Some(value) = self.resolve() else { return };
-        if !value.dirty.mounted.get() {
+        let Some((store, value)) = self.writable() else {
             return;
-        }
+        };
         value.dirty.mark();
-        if let Some(store) = resolve_store(self.runtime) {
-            store.queue.notify();
-        }
+        store.queue.notify();
         f(value
             .value
             .borrow_mut()

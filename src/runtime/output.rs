@@ -1,7 +1,7 @@
 use std::rc::Rc;
 use std::thread::{self, ThreadId};
 
-use super::state::{NodeRef, Store, assert_not_rendering, resolve_store};
+use super::state::{NodeRef, Store, resolve_store};
 
 pub(crate) fn passthrough(bytes: &[u8], tmux: bool) -> Vec<u8> {
     if !tmux {
@@ -85,7 +85,8 @@ impl OutputWriter {
 
     /// Writes to the selected stream and restores the last painted frame.
     /// Empty writes and writes after app teardown begins are ignored.
-    /// Panics in debug builds during render. Without a driver, writes are dropped.
+    /// Panics in debug builds while its runtime renders. Without a driver,
+    /// writes are dropped.
     #[track_caller]
     pub fn write(self, data: &str) {
         assert_eq!(
@@ -93,14 +94,11 @@ impl OutputWriter {
             thread::current().id(),
             "output access off the UI thread"
         );
-        assert_not_rendering();
-        if data.is_empty() {
-            return;
-        }
         let Some(store) = resolve_store(self.runtime) else {
             return;
         };
-        if store.unmounting.get() {
+        store.assert_not_rendering();
+        if data.is_empty() || store.unmounting.get() {
             return;
         }
         // Release the registry and destination borrows before calling the driver.
@@ -122,7 +120,7 @@ impl OutputWriter {
     /// interactive apps keep the bytes until the first frame after the handover
     /// ends. Unmount during a handover drops them.
     /// Empty writes and writes after app teardown begins are ignored.
-    /// Panics in debug builds during render. Without a driver
+    /// Panics in debug builds while its runtime renders. Without a driver
     /// ([`crate::testing::render`]), writes are dropped.
     #[track_caller]
     pub fn write_control(self, bytes: impl AsRef<[u8]>) {
@@ -146,14 +144,11 @@ impl OutputWriter {
             thread::current().id(),
             "output access off the UI thread"
         );
-        assert_not_rendering();
-        if bytes.is_empty() {
-            return;
-        }
         let Some(store) = resolve_store(self.runtime) else {
             return;
         };
-        if store.unmounting.get() {
+        store.assert_not_rendering();
+        if bytes.is_empty() || store.unmounting.get() {
             return;
         }
         let destination = store.destination.borrow().clone();

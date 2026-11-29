@@ -555,7 +555,7 @@ impl Runtime {
         self.layout_pending = false;
         for round in 0..50 {
             if !self.guard(true, |runtime| {
-                let _guard = RenderGuard::enter();
+                let _guard = RenderGuard::enter(&runtime.instance.store);
                 reconcile(
                     &mut runtime.instance,
                     runtime.next.take(),
@@ -603,7 +603,7 @@ impl Runtime {
                 continue;
             }
             {
-                let _guard = RenderGuard::enter();
+                let _guard = RenderGuard::enter(&self.instance.store);
                 layout::compute(&mut self.tree, self.root);
             }
             self.refs.retain(|node, node_ref| {
@@ -683,7 +683,7 @@ impl Runtime {
     }
 
     pub(crate) fn paint(&mut self) -> paint::Frame {
-        let _guard = RenderGuard::enter();
+        let _guard = RenderGuard::enter(&self.instance.store);
         // Static item retirement invalidates layout even without another commit.
         // A clean tree hits taffy's root cache without laying out descendants.
         layout::compute(&mut self.tree, self.root);

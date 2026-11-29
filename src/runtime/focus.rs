@@ -3,7 +3,7 @@ use std::rc::{Rc, Weak};
 use std::thread::{self, ThreadId};
 
 use super::Dirty;
-use super::state::{Store, assert_not_rendering, resolve_store};
+use super::state::{Store, resolve_store};
 
 /// Options for [`super::Scope::use_focus`]. By default a hook is active,
 /// does not request autofocus, and receives a generated ID.
@@ -36,8 +36,8 @@ impl Default for FocusOptions {
 /// A copyable UI-thread focus handle. Focus starts enabled with no active ID.
 /// Mutations apply in call order and schedule focus consumers when the ID changes.
 /// After app teardown begins, mutations do nothing and reads return `None`.
-/// Access off the owning UI thread panics; mutations during render panic in
-/// debug builds. Disabling clears focus; enabling does not restore it.
+/// Access off the owning UI thread panics; mutations while its runtime renders
+/// panic in debug builds. Disabling clears focus; enabling does not restore it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct FocusManager {
     runtime: u64,
@@ -64,8 +64,8 @@ impl FocusManager {
 
     #[track_caller]
     fn update(self, f: impl FnOnce(&mut FocusState)) {
-        assert_not_rendering();
         if let Some(store) = self.store() {
+            store.assert_not_rendering();
             store.update_focus(f);
         }
     }
