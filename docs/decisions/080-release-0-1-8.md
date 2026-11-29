@@ -1,7 +1,7 @@
 # 发布 0.1.8
 
 - 日期：2026-11-29
-- 状态：实施中
+- 状态：已实施
 - 提交：`3c0de78` chore: release 0.1.8
 - Brief：无，主 agent 自己做
 
@@ -43,5 +43,5 @@
 - 本地（`3c0de78`）：fmt、两套 feature 的 clippy 通过；默认 feature 1421 个、`--no-default-features` 1386 个测试通过；`cargo doc` 带 `-D warnings` 通过；`cargo publish --dry-run` 通过。
 - 推送 main（`432c5ed..3c0de78`），CI 运行 46215166037 的 7 个 job 通过。
 - `v0.1.8` 轻量标签打在 `3c0de78` 并推送。
-- `cargo publish -p ink-rs` 没有成功：crates.io 答 `403 Forbidden: authentication failed`，带代理与不带代理各试一次，结果相同。`~/.cargo/credentials.toml` 里的 token 写于 2026-08-26，0.1.7 用它发布成功；主 agent 的推断是它过期了。crates.io 上的版本停在 0.1.7。等用户 `cargo login` 之后在 `3c0de78` 上重新 `cargo publish -p ink-rs`，补这一条。
-
+- `cargo publish -p ink-rs` 第一次没有成功：crates.io 答 `403 Forbidden: authentication failed`，带代理与不带代理各试一次，结果相同。`~/.cargo/credentials.toml` 里的 token 写于 2026-08-26，0.1.7 用它发布成功；主 agent 的推断是它过期了。用户给了新的 token，`cargo login` 之后在 `3c0de78` 的检出（一个临时的 worktree）上 `cargo publish -p ink-rs` 发布 0.1.8。`ink-rs-macros` 维持 0.1.1。
+- eink-rs 升级依赖放在它的记录 038 里。
