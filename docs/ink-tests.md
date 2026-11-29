@@ -383,6 +383,7 @@ Ink 有 95 个测试文件、1,646 个测试。
 - **`background.tsx` 中 Static 背景色的用例**：Ink 的测试经 `render()` 的 debug 模式取输出，只有 Static 时末尾带 `\n`。`render_to_string` 按 Ink `renderToString` 的规则去掉这个换行，移植版的期望值随之去掉末尾空行。
 - **`overflow.tsx` 的越界写入用例**：`columns: 10` 时，Ink 把右边框写到行宽之外，JS 稀疏数组留下的空洞在拼接时被跳过，内部行宽 11 格。移植版按网格补空格，内部行与边框行同宽，都是 12 格。
 - **`c1-rendering.tsx` 宽度 4 的超链接用例**：wrap-ansi 折行时用 BEL 结尾重开超链接，叠在原链接内，第二行出现两次打开、两次关闭。移植版每段只打开、关闭一次，保留原终结符。
+- **折行处的空格（决策 077）。** ink-rs 的 `Wrap` 在一行写满后折行时吃掉落在折行处的空格，wrap-ansi 把它写在下一行行首。`wrap-text.tsx` 的 `wraps text`：`wrapText("hello world", 5)` 由 Ink 的 `"hello\n \nworld"`（中间一行是单个空格）改为 `"hello\nworld"`。`border-backgrounds.tsx` 的 `vertical border background does not bleed into content rows`：第 6、8 行由 ` so will  `、` wrap.    ` 改为 `so will   `、`wrap.     `。`text.tsx` 的 `expanded tabs participate in text wrapping`：`A\tB` 在 5 列中展开的 7 个空格，前 4 个写满第一行，其余 3 个落在折行处被吃掉，第二行由 `   B` 改为 `B`。改动在一个提交里，revert 即回到 Ink 的期望。
 - **`flex-align-self.tsx` 的 `row - align self baseline`**：Yoga 在有子项按 baseline 对齐时按内容决定行高，`flex-end` 的子项随之贴在内容行的底部。taffy 按 CSS，单行容器的行高等于容器高度，移植版的期望值按 CSS 改写。
 
 - **layout effect 写状态时少写一帧。** Ink 在提交时写出，之后执行 layout effect，状态变了写第二帧。ink-rs 在 paint 前执行 layout effect，一帧写出一次。按写出次数或第一帧断言的测试随之调整。
@@ -399,7 +400,6 @@ Ink 有 95 个测试文件、1,646 个测试。
 - 输入中的原始 SGR（含 RGB、256 色）保留原序列，不随 `color_level` 降级。
 - `truncate-width.tsx`：中间截断遇到宽字符，结果是 `你…`，与末尾截断相同。
 - ANSI 分词：单独出现的 `ESC \` 记为 `Esc`，不记为 ST。
-- `wrapText("hello world", 5)` 的结果中有一行是单个空格。
 - `padding.tsx` 的宽度用例按 UTF-16 长度判断每行不超过 40，对应 Ink 的 `line.length`。
 - **输入解析的字段。** `ParsedKey` 不保留 `raw` 与 `code`，App 和 `use_input` 不读这两个字段。`parse-keypress.ts` 的 `application keypad Enter maps to Return with carriage return sequence` 去掉 `raw === undefined` 断言；`kitty-keyboard.tsx` 的 `non-kitty sequences fall back to legacy parsing`、`non-kitty sequences - ctrl+c` 把 `isKittyProtocol === undefined` 改为 `false`，`kitty protocol - malformed modifier 0 does not set all flags` 的 `super ?? false` 改为布尔字段。字节输入改为 UTF-8 字节切片，Ink 的字符串与 paste 对象改为 `InputEvent` 枚举。ESC 加单字符的 meta 规则（`metaKeyCodeRe` 的 `\p{C}`）只排除 Cc：键盘不会在 ESC 后发送格式、私用或未分配字符，Cn 随 JavaScript 引擎的 Unicode 版本变化。`src/input/parser/tests.rs` 另有一个 ink-rs 测试，覆盖非法 UTF-8 的替换、跨读取的最大子部分替换与 reset 清空残留字节，Ink 的测试没有覆盖这些情况。
 

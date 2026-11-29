@@ -101,13 +101,20 @@ fn wrap_line(line: &[StyledChar], columns: usize, hard: bool) -> StyledText {
         if end == line.len() {
             break;
         }
+        start = end + 1;
         if row_width >= columns {
+            // wrap-ansi opens the next row with this space. ink-rs lets the
+            // break consume it: the next word with width opens the row, so
+            // the continuation starts with the word. Hard wraps characters,
+            // where a space is one more character to place.
+            if !hard {
+                continue;
+            }
             rows.push(Vec::new());
             row_width = 0;
         }
         rows.last_mut().unwrap().push(line[end].clone());
         row_width += line[end].width;
-        start = end + 1;
     }
     rows
 }

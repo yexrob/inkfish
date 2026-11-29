@@ -74,7 +74,8 @@ fn expanded_tabs_participate_in_text_wrapping() {
             .child(Text::new("A\tB"))
             .child(Text::new("!")),
     );
-    assert_eq!(output, lines(&["A", "   B", "!",]));
+    // Ink: "   B". The tab's spaces that fall on the break are dropped.
+    assert_eq!(output, lines(&["A", "B", "!",]));
 }
 
 #[test]
