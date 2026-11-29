@@ -1,8 +1,8 @@
 # 给画好的格子换底色，离屏渲染出带软折行标记的行
 
 - 日期：2026-11-29
-- 状态：实施中
-- 提交：无
+- 状态：已实施
+- 提交：`bd3aeb8` feat(text): wrapping reports how each row begins；`a8fdea1` feat(paint): tint_color and tint_inverse restyle the cells a box covers；`41bd721` feat(render): render_to_rows returns plain rows with soft-wrap marks
 - Brief：[tint-and-rows](briefs/tint-and-rows.md)
 
 ## 背景
@@ -39,3 +39,19 @@ Claude 按用户的授权（「ink-rs  eink-rs 都可以随时改+发版」）�
 一个 Claude 子 agent（opus），worktree 在 `<scratchpad>/ink-wt-tint`，分支 `wt/tint-and-rows`。brief 见 [tint-and-rows](briefs/tint-and-rows.md)。验收：fmt；clippy 两组 feature；`cargo test --workspace` 两组 feature；新的测试覆盖换底色（保留字形与前景、宽字符、裁剪、无颜色时的反色）与行的标记（吃掉空白的折行、切开长词、`Hard`、两列并排、带左边距的续行、`Transform`、截断）。
 
 主 agent 集成：review，合入 main，全量测试，`docs/design.md` 的绘制与文字两节。之后发 0.1.8（记录 079），bingo 升级依赖并换用这两处。
+
+## 结果
+
+- 三个提交在 worktree 里做完，rebase 到 main 之后快进合入。本地：fmt、两组 feature 的 clippy 通过；默认 feature 与 `--no-default-features` 的测试通过（新增 `tests/tint.rs` 13 个、`tests/render_to_rows.rs` 12 个、`src/text/wrap/tests.rs` 9 个）。
+- 公开的 API：`Styled::tint_color`、`Styled::tint_inverse`、`render_to_rows`、`Row { text, soft }`、`Soft { column, width, space }`。
+- 与 brief 不同或 brief 没有写的地方：
+  - `tint_inverse` 在 worker 写换底色之前送到，与 `tint_color` 在一个提交里。
+  - 换底色画在节点自己的底色与边框之后，边框的格子随之换。
+  - `Soft::width` 是这一行上续接的文字画出的格数（行尾留下的分隔空格算在内），不是文字盒子的宽度：读的人用它判断行上的字在不在这一段之内。
+  - 运行中的应用多付的不是一次 `Option` 的判断：折行的结果每行多一个字节记它怎样开头，布局与绘制各一次。折行的实现保持一份。
+- 看到、没有改的：
+  - 带样式的行尾空格不从 `Row::text` 里去掉（与 `render_to_string` 相同）；`ColorLevel::None` 之下没有带样式的格子。
+  - 标记写的是文字画下去时的样子；后面的兄弟节点盖住这些格子时标记留着。
+  - 祖先的裁剪边落在一个宽字符中间时，换底色取整个字符。
+- bingo 的使用在它的决策 0194。
+
