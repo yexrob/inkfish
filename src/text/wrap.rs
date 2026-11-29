@@ -5,29 +5,88 @@ use crate::TextWrap;
 use super::styled::{StyledChar, StyledLine, StyledText, expand_tabs};
 use super::width::grapheme_width;
 
+/// How a row of wrapped text begins.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum RowStart {
+    /// The first row of a source line.
+    Line,
+    /// A row a wrap broke off the row above. `space` is true when the break
+    /// fell at whitespace between words, false when it split a word.
+    Wrap { space: bool },
+}
+
+/// Wrapped rows, each beside how it begins.
+#[derive(Debug, Default)]
+pub(crate) struct Wrapped {
+    pub(crate) rows: StyledText,
+    pub(crate) starts: Vec<RowStart>,
+}
+
+impl Wrapped {
+    fn line() -> Self {
+        Self {
+            rows: vec![Vec::new()],
+            starts: vec![RowStart::Line],
+        }
+    }
+
+    fn unbroken(rows: StyledText) -> Self {
+        Self {
+            starts: vec![RowStart::Line; rows.len()],
+            rows,
+        }
+    }
+
+    fn open(&mut self, space: bool) {
+        self.rows.push(Vec::new());
+        self.starts.push(RowStart::Wrap { space });
+    }
+
+    fn last(&mut self) -> &mut StyledLine {
+        self.rows.last_mut().unwrap()
+    }
+
+    /// Joins the last row onto the one before, undoing the break between them.
+    fn merge_last(&mut self) {
+        let last = self.rows.pop().unwrap();
+        self.starts.pop();
+        self.last().extend(last);
+    }
+
+    fn append(&mut self, other: Self) {
+        self.rows.extend(other.rows);
+        self.starts.extend(other.starts);
+    }
+}
+
 /// Wraps or truncates each line to `max_width` columns; cells keep their
 /// style across the breaks this inserts.
 pub(crate) fn wrap_text(lines: &[StyledLine], max_width: usize, wrap: TextWrap) -> StyledText {
-    if matches!(wrap, TextWrap::Wrap | TextWrap::Hard) {
-        if max_width == 0 {
-            return lines.to_vec();
-        }
-        lines
-            .iter()
-            .flat_map(|line| {
-                wrap_line(
-                    &expand_tabs(&normalize_line(line)),
-                    max_width,
-                    wrap == TextWrap::Hard,
-                )
-            })
-            .collect()
-    } else {
-        lines
-            .iter()
-            .map(|line| truncate(line, max_width, wrap))
-            .collect()
+    wrap_rows(lines, max_width, wrap).rows
+}
+
+/// [`wrap_text`], with how each row begins.
+pub(crate) fn wrap_rows(lines: &[StyledLine], max_width: usize, wrap: TextWrap) -> Wrapped {
+    if !matches!(wrap, TextWrap::Wrap | TextWrap::Hard) {
+        return Wrapped::unbroken(
+            lines
+                .iter()
+                .map(|line| truncate(line, max_width, wrap))
+                .collect(),
+        );
     }
+    if max_width == 0 {
+        return Wrapped::unbroken(lines.to_vec());
+    }
+    let mut wrapped = Wrapped::default();
+    for line in lines {
+        wrapped.append(wrap_line(
+            &expand_tabs(&normalize_line(line)),
+            max_width,
+            wrap == TextWrap::Hard,
+        ));
+    }
+    wrapped
 }
 
 fn normalize_line(line: &[StyledChar]) -> StyledLine {
@@ -44,30 +103,35 @@ fn line_width(line: &[StyledChar]) -> usize {
     line.iter().map(|cell| cell.width).sum()
 }
 
-fn wrap_word(rows: &mut StyledText, word: &[StyledChar], columns: usize, row_width: &mut usize) {
+fn wrap_word(
+    rows: &mut Wrapped,
+    word: &[StyledChar],
+    columns: usize,
+    row_width: &mut usize,
+    hard: bool,
+) {
     for (index, cell) in word.iter().enumerate() {
         if cell.width > 0 && *row_width > 0 && cell.width > columns.saturating_sub(*row_width) {
-            rows.push(Vec::new());
+            // Before the first cell the break falls between words.
+            rows.open(!hard && index == 0);
             *row_width = 0;
         }
-        rows.last_mut().unwrap().push(cell.clone());
+        rows.last().push(cell.clone());
         *row_width += cell.width;
         if *row_width == columns && index + 1 < word.len() {
-            rows.push(Vec::new());
+            rows.open(false);
             *row_width = 0;
         }
     }
     // wrap-ansi keeps a trailing zero-width fragment on the preceding row.
-    if *row_width == 0 && rows.len() > 1 && !rows.last().unwrap().is_empty() {
-        let last = rows.pop().unwrap();
-        let previous = rows.last_mut().unwrap();
-        previous.extend(last);
-        *row_width = line_width(previous);
+    if *row_width == 0 && rows.rows.len() > 1 && !rows.rows.last().unwrap().is_empty() {
+        rows.merge_last();
+        *row_width = line_width(rows.last());
     }
 }
 
-fn wrap_line(line: &[StyledChar], columns: usize, hard: bool) -> StyledText {
-    let mut rows = vec![Vec::new()];
+fn wrap_line(line: &[StyledChar], columns: usize, hard: bool) -> Wrapped {
+    let mut rows = Wrapped::line();
     let mut row_width = 0;
     let mut start = 0;
     // wrap-ansi splits on ASCII spaces, including empty words, with trim:false.
@@ -84,18 +148,18 @@ fn wrap_line(line: &[StyledChar], columns: usize, hard: bool) -> StyledText {
             let this_breaks = 1 + (width - remaining - 1) / columns;
             let next_breaks = (width - 1) / columns;
             if next_breaks < this_breaks {
-                rows.push(Vec::new());
+                rows.open(true);
                 row_width = 0;
             }
-            wrap_word(&mut rows, word, columns, &mut row_width);
+            wrap_word(&mut rows, word, columns, &mut row_width, hard);
         } else if hard {
-            wrap_word(&mut rows, word, columns, &mut row_width);
+            wrap_word(&mut rows, word, columns, &mut row_width, hard);
         } else {
             if width > 0 && row_width > 0 && width > columns.saturating_sub(row_width) {
-                rows.push(Vec::new());
+                rows.open(true);
                 row_width = 0;
             }
-            rows.last_mut().unwrap().extend_from_slice(word);
+            rows.last().extend_from_slice(word);
             row_width += width;
         }
         if end == line.len() {
@@ -110,10 +174,10 @@ fn wrap_line(line: &[StyledChar], columns: usize, hard: bool) -> StyledText {
             if !hard {
                 continue;
             }
-            rows.push(Vec::new());
+            rows.open(false);
             row_width = 0;
         }
-        rows.last_mut().unwrap().push(line[end].clone());
+        rows.last().push(line[end].clone());
         row_width += line[end].width;
     }
     rows

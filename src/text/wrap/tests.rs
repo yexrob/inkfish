@@ -185,3 +185,91 @@ fn hard_wrap_still_places_the_space_at_the_start_of_a_row() {
         "hello\n worl\nd"
     );
 }
+
+// How each row begins: a source line, a break at whitespace, or a split word.
+
+const LINE: RowStart = RowStart::Line;
+const SPACE: RowStart = RowStart::Wrap { space: true };
+const SPLIT: RowStart = RowStart::Wrap { space: false };
+
+fn starts(text: &str, max_width: usize, wrap: TextWrap) -> Vec<RowStart> {
+    let wrapped = wrap_rows(&crate::text::styled::parse(text), max_width, wrap);
+    assert_eq!(wrapped.rows.len(), wrapped.starts.len());
+    wrapped.starts
+}
+
+// A break that consumes the space must say the words were apart.
+#[test]
+fn a_break_that_consumes_the_space_is_a_space_break() {
+    assert_eq!(starts("abcd efg", 4, TextWrap::Wrap), [LINE, SPACE]);
+}
+
+// The separator left at the end of the row above is a word break, not a split.
+#[test]
+fn a_break_after_the_separator_on_the_row_above_is_a_space_break() {
+    assert_eq!(starts("abc efg", 4, TextWrap::Wrap), [LINE, SPACE]);
+}
+
+// A long token cut in its middle must join without a space.
+#[test]
+fn a_long_token_split_is_not_a_space_break() {
+    assert_eq!(starts("abcdefgh", 4, TextWrap::Wrap), [LINE, SPLIT]);
+    assert_eq!(
+        starts("ab cdefghij", 4, TextWrap::Wrap),
+        [LINE, SPACE, SPLIT]
+    );
+}
+
+// A wide first cell that does not fit breaks between the words, not inside one.
+#[test]
+fn a_long_word_whose_first_cell_does_not_fit_breaks_at_the_space() {
+    assert_eq!(starts("ab 你好a", 4, TextWrap::Wrap), [LINE, SPACE, SPLIT]);
+}
+
+// A run without whitespace splits with nothing between the rows.
+#[test]
+fn a_cjk_run_split_is_not_a_space_break() {
+    assert_eq!(starts("你好世界", 4, TextWrap::Wrap), [LINE, SPLIT]);
+    assert_eq!(
+        starts("ab 你好世界", 4, TextWrap::Wrap),
+        [LINE, SPACE, SPLIT]
+    );
+}
+
+// Hard places spaces as characters, so none of its breaks consume one.
+#[test]
+fn hard_breaks_are_not_space_breaks() {
+    assert_eq!(
+        starts("hello world", 5, TextWrap::Hard),
+        [LINE, SPLIT, SPLIT]
+    );
+}
+
+// Merging a trailing zero-width fragment must drop the break it undoes.
+#[test]
+fn a_merged_zero_width_fragment_keeps_rows_and_starts_aligned() {
+    assert_eq!(
+        wrap_text("abcdefgh\u{200b}", 4, TextWrap::Wrap),
+        "abcd\nefgh\u{200b}"
+    );
+    assert_eq!(starts("abcdefgh\u{200b}", 4, TextWrap::Wrap), [LINE, SPLIT]);
+}
+
+// Each source line opens with its own first row.
+#[test]
+fn each_source_line_starts_as_a_line() {
+    assert_eq!(
+        starts("ab\ncd efgh", 4, TextWrap::Wrap),
+        [LINE, LINE, SPACE]
+    );
+}
+
+// Truncation and a zero width keep one row for each source line.
+#[test]
+fn unwrapped_rows_start_as_lines() {
+    assert_eq!(
+        starts("hello world\nfoo", 5, TextWrap::TruncateEnd),
+        [LINE, LINE]
+    );
+    assert_eq!(starts("hello world", 0, TextWrap::Wrap), [LINE]);
+}
