@@ -1,7 +1,7 @@
 # 组件评审第一轮之后：误按、改稿、差异和提示
 
 - 日期：2026-12-25
-- 状态：实施中
+- 状态：已实施
 - 提交：见「结果」
 - Brief：[components-critique.md](briefs/components-critique.md)
 
@@ -42,3 +42,7 @@
 主 agent 自己写，每条一次或几条一次小提交，测试跟着改动走。做完在 kitty 里看一遍，再请一个新的 agent 做第二轮（也是最后一轮）评审。
 
 ## 结果
+
+- `b0e1ce7` 删词和 Ctrl+Y；`a496d70` 扣住没写完的 `[`；`48d667a` `guard`、`scrollbar`、`Select<T>`、单行横向滚动和示例的改动，`fe89495` 让终端测试等过半秒再回答；`8b4b893` 差异的复制与样子、代码续行缩进；`49b274e` Esc 之后把像命令的草稿当文字发出去；`ad582e8` 文档。
+- 决策 11 条全部做了。在 kitty 里看过 80、64、46 列三种宽度。
+- 第二轮评审（brief 见 [components-critique-2.md](briefs/components-critique-2.md)）说决策 1 只管住了一半，决策 2 复制出来的差异缺第一个 `@@`。后续见 [090](090-last-critique.md)。
