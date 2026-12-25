@@ -3,11 +3,11 @@ name = "ink-rs"
 version = "0.1.8"
 edition = "2024"
 rust-version = "1.88"
-description = "Build terminal user interfaces with components, in the spirit of Ink"
+description = "A framework for terminal apps whose content streams in and grows long"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/yexrob/ink-rs"
 readme = "README.md"
-keywords = ["tui", "terminal", "cli", "ink", "flexbox"]
+keywords = ["tui", "terminal", "cli", "streaming", "markdown"]
 categories = ["command-line-interface"]
 exclude = ["/docs", "/scripts", "/CLAUDE.md", "/AGENTS.md", "/.gitignore", "/.gitattributes", "/.github"]
 

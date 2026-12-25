@@ -1,89 +1,171 @@
 # ink-rs
 
-Build terminal user interfaces from components, in the spirit of
-[Ink](https://github.com/vadimdemedes/ink). Layout is flexbox (through
-[taffy](https://github.com/DioxusLabs/taffy)), output is diffed cell by cell,
-and Ink's test suite serves as the specification.
+A Rust framework for terminal apps whose content streams in and grows long:
+coding agents, chats, log viewers, build and test runners.
+
+Most of what such an app shows is a list that never stops growing, and its last
+entry is still being written. ink-rs is built around that list. You can scroll,
+search, select and copy in it while it grows, and what is finished goes to the
+terminal's own scrollback, where it stays after the app has ended.
 
 Not related to [ink!](https://use.ink) smart contracts.
 
-```rust
-use std::time::Duration;
+> **Status:** this is a rewrite that is not released yet, and its API still
+> changes. The 0.1 releases on crates.io are a port of Ink with a different API.
 
-use ink_rs::*;
+## A chat in 50 lines
 
-fn counter(cx: &mut Scope, _: &()) -> Element {
-    let count = cx
-        .use_animation(AnimationOptions {
-            interval: Duration::from_millis(100),
-            active: true,
+```rust,no_run
+use std::{thread, time::Duration};
+
+use ink_rs::{
+    AppHandle, Draft, Element, Error, Feed, Handled, Input, List, Options, Scope, Text, View,
+    component, run,
+};
+
+fn chat(cx: &mut Scope, _: &()) -> Element {
+    let messages = cx.use_feed(Vec::<String>::new);
+    let draft = cx.use_state(Draft::default);
+    let app = cx.use_app();
+
+    View::column()
+        .grow()
+        .gap(1)
+        .child(List::new(messages, |message: &String| Text::new(message.as_str())).gap(1))
+        .child(Input::new(draft).rows(6).placeholder("Say something"))
+        .on_key(move |key| {
+            if !key.is("enter") {
+                return Handled::No;
+            }
+            let question = draft.get().text().to_owned();
+            draft.set(Draft::default());
+            messages.push_sealed(format!("> {question}"));
+            answer(app.clone(), messages, question);
+            Handled::Yes
         })
-        .frame;
-    rsx! {
-        Text(color: Color::Green) { "{count} tests passed" }
-    }
-    .into()
+        .into()
+}
+
+/// Says the same backwards, one word at a time.
+fn answer(app: AppHandle, messages: Feed<String>, question: String) {
+    let id = messages.push(String::new());
+    thread::spawn(move || {
+        for word in question.split_whitespace().rev() {
+            thread::sleep(Duration::from_millis(100));
+            let word = format!("{word} ");
+            app.update(move || _ = messages.update(id, |answer| answer.push_str(&word)));
+        }
+        app.update(move || messages.seal(id));
+    });
 }
 
 fn main() -> Result<(), Error> {
-    render(component(counter, ()), Options::default())
-        .wait_until_exit()
-        .map(drop)
+    run(component(chat, ()), Options::default())?;
+    Ok(())
 }
 ```
 
-## Features
+A component is a function from its props to an `Element`. It keeps state with
+hooks and renders again when state it has read changes. Handles such as
+`State<T>` and `Feed<T>` are `Copy`, so closures and threads take them along
+without cloning.
 
-- **Components:** `View` (Ink's `Box`), `Text`, `Static`, `Transform`, `Newline`
-  and `Spacer`. A component is a function `fn(&mut Scope, &Props) -> Element`;
-  props can hold children (`Element`) and callbacks (`Callback`).
-- **Hooks:** `use_state`, `use_memo`, `use_callback`, `use_effect`,
-  `use_layout_effect`, `provide`, `use_context`, `use_input`, `use_paste`,
-  `use_focus`, `use_focus_manager`, `use_app`, `use_stdout`, `use_stderr`,
-  `use_window_size`, `use_box_metrics`, `use_node_ref`, `use_cursor`,
-  `use_animation` and, with tokio, `use_future`.
-- **Two ways to build trees:** the `rsx!` macro, or the builder API it expands to.
-- **Rendering:** interactive output with a throttle, non-interactive output for
-  CI and pipes, the alternate screen, Ctrl+Z suspension, resize handling, and an
-  error screen for panics.
-- **Testing:** `render_to_string` renders one frame; the `testing` module mounts
-  an app on an in-memory terminal with a clock you advance.
+## What it does
 
-ink-rs also has a few things Ink does not:
+**Long content**
 
-- a tokio driver, `ink_rs::tokio::render`, and `Scope::use_future`;
-- `write_control` for bytes that should bypass the frame, such as kitty images,
-  window titles or OSC 52 clipboard writes;
-- a cell diff instead of line rewrites, and a live frame capped at the screen
-  height so cut rows never leak into the scrollback.
+- `Feed` and `List` render and lay out only what is on the screen. A
+  conversation of 100,000 lines scrolls and streams like a short one.
+- While you read further up, the text in front of you stays where it is, however
+  much arrives below.
+- An entry that is still being written wraps and highlights only its new part.
 
-Ink's screen reader mode is not ported yet.
+**The terminal's scrollback and the whole screen**
+
+- Inline, entries you have sealed go to the scrollback of the terminal, and the
+  rest of the interface stays below them.
+- Fullscreen shows the whole list, with a scrollbar and the mouse.
+- `Screen::set_mode` changes between the two at any time.
+
+**Text that keeps its source**
+
+- Copying gives the source and not the cells on the screen: no line breaks where
+  a line merely wrapped, and no borders or line numbers.
+- Selection, search and the scroll position point into the source as well, so
+  they survive a resize.
+
+**Components**
+
+- `Input`: a box for one line or several, with the usual keys for moving, cutting
+  and putting back, and the cursor where an input method needs it.
+- `Select`: a list of choices, which also works as a menu below an `Input`.
+- `Spinner`.
+- `Markdown`: takes text cut anywhere and does not flicker while a table, a link
+  or a block of code is half written.
+- Code with highlighting and line numbers, and patches to read and to copy from.
+- `Image`: pictures through the kitty graphics protocol where the terminal has
+  it, also in the scrollback and in tmux, and half blocks elsewhere.
+
+**Questions that wait for a pause**
+
+- `View::guard` keeps what someone is typing from answering a question that has
+  just appeared.
+
+**Tests**
+
+- `testing::Harness` runs an app on an in-memory terminal and a clock that you
+  move. A test feeds it keys and reads the rows.
+
+## Work in the background
+
+`run` takes the main thread. Work goes on in threads or in the tasks of any async
+runtime, and reaches the app through `AppHandle::update`, which runs a closure
+where state may be changed. There is no feature for an async runtime because none
+is needed.
 
 ## Cargo features
 
-| Feature  | Default | Provides                                   |
-|----------|---------|--------------------------------------------|
-| `macros` | yes     | `rsx!` and `#[derive(Props)]`              |
-| `tokio`  | yes     | `ink_rs::tokio` and `Scope::use_future`    |
+None is on by default.
+
+| Feature     | Provides                                          |
+|-------------|---------------------------------------------------|
+| `markdown`  | `Markdown`                                        |
+| `highlight` | colors for source code, also in Markdown          |
+| `image`     | `Image` from PNG, JPEG, WebP and GIF (first frame) |
+
+Layout is flexbox and grid through [taffy](https://github.com/DioxusLabs/taffy).
+The public API has no types of other crates in it.
 
 ## Examples
 
-`examples/` ports 25 of Ink's examples under the same names:
-
 ```sh
-cargo run --example use-input
+# Follows the output of a command.
+cargo run --example stream -- cargo test
+
+# A scripted coding agent: streamed answers, commands that ask first, patches,
+# a menu of commands, search. Starts with 100,000 lines.
+cargo run --release --example chat --features markdown,highlight -- --history 100000
+
+# Pictures in the scrollback.
+cargo run --release --example pictures --features image -- photo.jpg
 ```
 
-`frame-rate` is ink-rs's own: it shows the frame rate that `max_fps` holds.
+## What it is not for
 
-```sh
-cargo run --release --example frame-rate -- 60
-```
+- **Output to a pipe.** `run` returns an error when there is no terminal; print
+  something plain instead.
+- **Dashboards drawn cell by cell.** There is no canvas and there are no charts.
+- **Dialogs over dialogs.** A view can cover others, but there is no focus scope,
+  no stack of layers and no map of keys to change yet.
 
-## Platform support
+[docs/design.md](docs/design.md) explains how it works and lists the known limits
+(in Chinese, like the [records of decisions](docs/decisions/README.md)).
 
-Linux, macOS and Windows 10 1809 (build 17763) or later. The minimum supported Rust
-version is 1.88.
+## Platforms
+
+Linux, macOS and Windows 10 1809 or later, with Rust 1.88 or later. So far it has
+been used by hand in kitty and tmux on macOS; reports about other terminals are
+welcome.
 
 ## License
 
@@ -94,6 +176,6 @@ Unless you explicitly state otherwise, any contribution intentionally submitted
 for inclusion in this crate by you, as defined in the Apache-2.0 license, shall
 be dual licensed as above, without any additional terms or conditions.
 
-The tests port Ink's tests and their expected output. Ink is copyright Vadym
-Demedes and Sindre Sorhus and licensed under the MIT license; see
-[LICENSE-INK](LICENSE-INK).
+The parser of key presses and its tests are ported from
+[Ink](https://github.com/vadimdemedes/ink), which is copyright Vadym Demedes and
+Sindre Sorhus and licensed under the MIT license; see [LICENSE-INK](LICENSE-INK).
