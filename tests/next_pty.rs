@@ -133,7 +133,8 @@ impl Terminal {
     fn open(case: &Case) -> Result<Self> {
         let executable = std::env::current_exe()?;
         let env = [(FIXTURE, case.name)];
-        let job = ["--norc", "--noprofile", "-i", "-c", "\"$0\"; fg"].map(OsStr::new);
+        // By its number: bash can miss that a job it just started is the current one.
+        let job = ["--norc", "--noprofile", "-i", "-c", "\"$0\"; fg %1"].map(OsStr::new);
         let session = if case.in_shell {
             let args = [&job[..], &[executable.as_os_str()]].concat();
             Session::spawn(OsStr::new("bash"), &args, &env, ROWS, COLUMNS)?

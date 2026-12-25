@@ -7,7 +7,8 @@ use std::time::{Duration, Instant};
 use portable_pty::{Child, CommandBuilder, ExitStatus, MasterPty, PtySize, native_pty_system};
 
 // Keep one timeout across readiness, input and exit, as in the PTY harness.
-const TIMEOUT: Duration = Duration::from_secs(5);
+// Only a failure waits this long. Busy machines need a good part of it.
+const TIMEOUT: Duration = Duration::from_secs(20);
 
 pub fn collect(mut reader: impl Read + Send + 'static) -> mpsc::Receiver<io::Result<Vec<u8>>> {
     let (sender, receiver) = mpsc::channel();
