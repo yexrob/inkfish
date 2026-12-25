@@ -773,6 +773,9 @@ impl App {
         self.restore(&mut bytes);
         self.terminal.write(&bytes, &[]);
         self.terminal.set_raw_mode(false);
+        // The rest of a key or paste goes to whoever has the terminal then.
+        self.parser.reset();
+        self.escape_at = None;
         self.suspended = true;
     }
 

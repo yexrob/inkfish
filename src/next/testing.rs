@@ -138,4 +138,25 @@ mod tests {
         harness.advance(Duration::from_millis(350));
         assert_eq!(harness.rows(), ["1 at 20"]);
     }
+
+    #[test]
+    fn the_start_of_a_paste_is_forgotten_with_the_terminal() {
+        fn app(cx: &mut Scope, (): &()) -> Element {
+            let typed = cx.use_state(String::new);
+            View::row()
+                .focus(true)
+                .on_key(move |key| {
+                    typed.update(|typed| typed.push_str(key.text().unwrap_or_default()));
+                    Handled::Yes
+                })
+                .child(format!("typed {}", typed.get()))
+                .into()
+        }
+        let mut harness = Harness::new(40, 10, Options::default(), component(app, ()));
+        harness.input("a\x1b[200~half");
+        harness.app.suspend();
+        harness.app.resume();
+        harness.input("b");
+        assert_eq!(harness.rows(), ["typed ab"]);
+    }
 }
