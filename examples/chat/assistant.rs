@@ -18,7 +18,6 @@ pub struct Assistant {
     turns: State<usize>,
     /// The entry being written.
     open: State<Option<ItemId>>,
-    last_answer: State<Option<ItemId>>,
     question: State<Option<Question>>,
     /// Whether commands may run without a question.
     trusted: State<bool>,
@@ -38,7 +37,6 @@ impl Assistant {
             turn: cx.use_state(|| None),
             turns: cx.use_state(|| 0),
             open: cx.use_state(|| None),
-            last_answer: cx.use_state(|| None),
             question: cx.use_state(|| None),
             trusted: cx.use_state(|| false),
         }
@@ -56,11 +54,12 @@ impl Assistant {
 
     /// The last answer, as Markdown.
     pub fn last_answer(self) -> Option<String> {
-        self.feed
-            .with(self.last_answer.get()?, |entry| match entry {
-                Entry::Answer(answer) => Some(answer.source()),
-                _ => None,
-            })?
+        let source = |entry: &Entry| match entry {
+            Entry::Answer(answer) => Some(answer.source()),
+            _ => None,
+        };
+        let mut ids = self.feed.ids().into_iter().rev();
+        ids.find_map(|id| self.feed.with(id, source)?)
     }
 
     /// Lets the command run, and with `always` all that come after it.
@@ -141,8 +140,7 @@ impl Assistant {
                 if is_written != Some(true) {
                     let mut answer = Markdown::new();
                     answer.push(&text);
-                    let id = self.begin(Entry::Answer(answer));
-                    self.last_answer.set(Some(id));
+                    self.begin(Entry::Answer(answer));
                 }
             }
             Event::Run(line) => {
@@ -166,11 +164,9 @@ impl Assistant {
         }
     }
 
-    fn begin(self, entry: Entry) -> ItemId {
+    fn begin(self, entry: Entry) {
         self.end_entry();
-        let id = self.feed.push(entry);
-        self.open.set(Some(id));
-        id
+        self.open.set(Some(self.feed.push(entry)));
     }
 
     fn write<R>(self, f: impl FnOnce(&mut Entry) -> R) -> Option<R> {

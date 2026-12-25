@@ -1,8 +1,8 @@
 //! The conversation and how each entry looks.
 
 use ink_rs::{
-    Color, Element, Feed, List, ListHandle, Markdown, Scope, Screen, Spans, State, Style, Text,
-    View, component,
+    Color, Element, Feed, ItemId, List, ListHandle, Markdown, Scope, Screen, Spans, State, Style,
+    Text, View, component,
 };
 
 use crate::assistant::Assistant;
@@ -48,6 +48,29 @@ impl Chat {
         } else {
             self.screen.copy(text);
             self.notice.set("sent to the clipboard");
+        }
+    }
+
+    /// Goes to the last of the user's own messages above the window, or to
+    /// the first one below its top.
+    pub fn to_message(self, below: bool) {
+        let Some(top) = self.list.info().first else {
+            return;
+        };
+        let is_own = |id: &ItemId| {
+            let own = |entry: &Entry| matches!(entry, Entry::User(_));
+            self.feed.with(*id, own) == Some(true)
+        };
+        let mut ids = self.feed.ids().into_iter();
+        let message = if below {
+            ids.find(|id| *id > top && is_own(id))
+        } else {
+            ids.rfind(|id| *id < top && is_own(id))
+        };
+        match message {
+            Some(id) => self.list.to_item(id),
+            None if below => self.list.to_end(),
+            None => self.list.to_start(),
         }
     }
 }

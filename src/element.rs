@@ -540,6 +540,11 @@ impl View {
     /// reason than a key or a click, this first waits until none has come for
     /// half a second. Those that come before pass it by and go to the views
     /// around it, which can add them to what was being typed.
+    ///
+    /// It goes by the time alone, so it does not know people who stop to think
+    /// in the middle of a sentence from people who are done. If there can be a
+    /// draft, leave the focus with it until a key such as Tab asks for the
+    /// question; the chat example does.
     pub fn guard(mut self) -> Self {
         self.look.guard = true;
         self

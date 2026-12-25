@@ -211,9 +211,18 @@ fn check_conversation(terminal: &mut Terminal) -> Result {
     terminal.see_text("Ask anything")?;
     // Later turns get the short answer, but the first one runs a command.
     terminal.send("What broke?\r")?;
+    terminal.see_text("answering")?;
+    terminal.send("Take")?;
     terminal.see_text("Run this command?")?;
-    // Keys that come at once are for the draft.
-    std::thread::sleep(Duration::from_millis(500));
+    // Nothing goes from a draft to the question, also after a pause in it.
+    std::thread::sleep(Duration::from_millis(600));
+    terminal.send(" 2\r")?;
+    terminal.see_text("the question comes first")?;
+    terminal.send(&"\x7f".repeat(6))?;
+    terminal.send("1")?;
+    terminal.see_text("› 1")?;
+    terminal.send("\x7f\t")?;
+    terminal.see_text("enter confirm")?;
     terminal.send("1")?;
     terminal.see_text("$ cargo test")?;
     terminal.send("\x0f")?;
