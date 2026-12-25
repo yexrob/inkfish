@@ -12,6 +12,8 @@ use process::{ProcessTerminal, Registration};
 pub use process::{Termination, TerminationLocked, set_termination};
 
 mod environment;
+#[cfg(feature = "next")]
+pub mod next;
 mod process;
 mod stdin;
 mod sys;

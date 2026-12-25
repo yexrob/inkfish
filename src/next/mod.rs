@@ -18,6 +18,7 @@ mod text;
 mod tree;
 
 pub use app::Options;
+pub use crate::driver::next::run;
 pub use element::{Align, Element, Inset, Justify, View, component};
 pub use event::{Code, Handled, KeyPress};
 pub use feed::{Feed, ItemId};

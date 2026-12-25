@@ -90,6 +90,7 @@ pub(crate) struct App {
     framed_at: Option<Duration>,
     /// The terminal belongs to something else.
     suspended: bool,
+    failure: Option<std::io::Error>,
 }
 
 impl App {
@@ -118,6 +119,7 @@ impl App {
             press: None,
             framed_at: None,
             suspended: false,
+            failure: None,
             options,
         };
         app.write(b"\x1b[?2004h".to_vec());
@@ -128,8 +130,23 @@ impl App {
         &self.store.queue
     }
 
-    pub(crate) fn terminal(&mut self) -> &mut dyn Terminal {
-        &mut *self.terminal
+    /// Whether writing to the terminal went wrong; [`Self::finish`] tells how.
+    pub(crate) fn has_failed(&mut self) -> bool {
+        if self.failure.is_none() {
+            self.failure = self.terminal.take_error();
+        }
+        self.failure.is_some()
+    }
+
+    /// Hands out what is to run while the app is off the terminal, which it
+    /// is until [`Self::resume`].
+    pub(crate) fn take_suspension(&mut self) -> Option<Box<dyn FnOnce() + Send>> {
+        if self.store.queue.has_exit() {
+            return None;
+        }
+        let callback = self.store.queue.take_suspension()?;
+        self.suspend();
+        Some(callback)
     }
 
     // Input
@@ -158,6 +175,9 @@ impl App {
         let handled = self.bubble(|look| look.on_key.as_ref().map(|f| f(&key)));
         if !handled && self.options.exit_on_ctrl_c && key.is("ctrl+c") {
             self.store.queue.request_exit(Ok(None));
+        } else if !handled && key.is("ctrl+z") {
+            // Where there is job control, this comes back as a stop.
+            self.terminal.stop_process();
         }
     }
 
@@ -559,6 +579,9 @@ impl App {
 
     /// Hands the terminal over; the frame is gone until [`Self::resume`].
     pub(crate) fn suspend(&mut self) {
+        if self.suspended {
+            return;
+        }
         let mut bytes = Vec::new();
         self.output.clear(&mut bytes);
         self.restore(&mut bytes);
@@ -568,6 +591,10 @@ impl App {
     }
 
     pub(crate) fn resume(&mut self) {
+        if !self.suspended {
+            return;
+        }
+        self.store.queue.resume();
         self.terminal.set_raw_mode(true);
         let mut bytes = b"\x1b[?2004h".to_vec();
         self.output = Output::default();
@@ -597,11 +624,12 @@ impl App {
             self.present(bytes);
             let mut restore = Vec::new();
             self.restore(&mut restore);
-            self.terminal.write(&restore, &[]);
             self.terminal.set_raw_mode(false);
+            self.terminal.restore(&restore);
         }
         self.tree.unmount(self.tree.root);
-        match self.terminal.take_error() {
+        self.has_failed();
+        match self.failure {
             Some(error) if result.is_ok() => Err(Error::Io(error)),
             _ => result,
         }

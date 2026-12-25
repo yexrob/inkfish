@@ -327,10 +327,10 @@ impl Buffer {
         let start = y as usize * self.width + x as usize;
         self.split(start, y);
         self.split(start + width, y);
-        for index in start..start + width {
-            let cell = &mut self.cells[index];
+        let covered = &mut self.cells[start..start + width];
+        for (index, cell) in covered.iter_mut().enumerate() {
             *cell = Cell {
-                glyph: if index == start {
+                glyph: if index == 0 {
                     pool.glyph(grapheme)
                 } else {
                     CONTINUATION

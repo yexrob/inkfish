@@ -495,13 +495,12 @@ impl ListNode {
 
         let source = self.spec.source.clone();
         let kept = match (self.visible.first(), self.visible.last()) {
-            (Some(first), Some(last)) => {
-                let end = (last.index + KEPT).min(count - 1);
-                source.meta(first.index.saturating_sub(KEPT)).id..=source.meta(end).id
-            }
-            _ => 1..=0,
+            (Some(first), Some(last)) => first.index.saturating_sub(KEPT)..last.index + KEPT + 1,
+            _ => 0..0,
         };
-        self.retain(tree, |id| kept.contains(&id) && source.position(id).is_ok());
+        self.retain(tree, |id| {
+            source.position(id).is_ok_and(|index| kept.contains(&index))
+        });
         if let Some((x, y)) = self.following.take() {
             self.extend(tree, x, y);
         }
