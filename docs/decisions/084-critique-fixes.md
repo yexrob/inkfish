@@ -1,8 +1,8 @@
 # 挑剔评审之后：选择、复制、粘贴和收尾
 
 - 日期：2026-12-25
-- 状态：实施中
-- 提交：无
+- 状态：已实施
+- 提交：`ad55788` feat(next): honour NO_COLOR and refuse unknown key names；`aead67d` feat(next): select at the edges, while text streams in and in steps；`296f605` fix(next): show what is selected and found without color
 - Brief：[next-chat-critique.md](briefs/next-chat-critique.md)
 
 ## 背景
@@ -48,3 +48,11 @@
 ## 方案
 
 主 agent 自己写。每条行为在 `tests/next.rs` 里加测试，用终端模拟器读屏。改完重走一遍示例。
+
+## 结果
+
+- 框架 11 处和示例都改了。`tests/next.rs` 从 16 个测试增到 23 个，另有 2 个单元测试；`tests/next_pty.rs` 加了「回答期间回车不发送、esc 停止、退出只留对话」，并检查历史里的 Markdown 已经渲染。
+- 在 tmux 3.6b 里重走示例并看截图，又发现三处，已改：`NO_COLOR` 时属性也没写，选区和搜索高亮完全看不见；按着滚动条时阶段误报成「拖着」；切回 inline 后仍显示「sent to the clipboard」，看不见的选区还会吃掉一次 esc。
+- 十万条全选：界面照常响应，但取完花了约 34 秒（当时机器负载很高，没有单独测）。结果超过终端能收的长度，示例说明没有复制。
+- 帧时间没有在这些改动之后重测。
+- 评审只做了一轮，改完没有再请人看。

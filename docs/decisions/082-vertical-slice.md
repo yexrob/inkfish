@@ -1,9 +1,9 @@
 # 竖切：新内核能不能撑起十万行会话
 
 - 日期：2026-12-25
-- 状态：实施中
-- 提交：无
-- Brief：无
+- 状态：已实施
+- 提交：`57a34be` 至 `296f605`，在分支 `next`
+- Brief：[next-chat-critique.md](briefs/next-chat-critique.md)
 
 ## 背景
 
@@ -32,9 +32,25 @@
 
 ## 结果
 
-## 进展（2026-12-25，未完成）
+**竖切成立，建议继续重写。** 五项能力都有读终端屏幕的测试：
 
-**帧耗时达标。** `cargo bench --bench next_frames --features next`，200×50，18,928 个条目（不少于 10 万行），各 2,000 帧。机器当时很忙，所以同时记墙上时间和本线程的运行时间：
+| 能力 | 测试（`tests/next.rs`，另注明的除外） |
+|---|---|
+| 十万行会话 | `a_long_feed_opens_at_its_end_and_mounts_only_what_shows`、`only_the_end_of_a_long_feed_is_written_at_the_start` |
+| 流式输出 | `text_streams_in_at_the_end_and_holds_still_when_read_above_it`；流式 Markdown 在 `tests/next_pty.rs` 里跑示例 |
+| 跨屏选择与复制 | `a_selection_spans_screens_and_copies_the_source`、`text_at_the_edge_of_the_screen_can_be_selected_or_dragged_past`、`a_list_holds_still_under_a_pressed_button`、`a_long_selection_is_collected_in_steps`、`tables_are_copied_with_tabs` |
+| 搜索 | `search_goes_up_from_the_window_and_wraps`、`matches_are_highlighted_across_a_wrap` |
+| 运行中切换 | `final_items_enter_the_history_once_across_mode_switches`、`tests/next_pty.rs`、`tests/next_tmux.rs` |
+
+示例的应用代码里没有高度估算、开窗和选择坐标换算。
+
+**偏离方案。** 节点树、列表、选择、搜索和屏幕输出互相依赖，合成了一个提交，没有按层分开。评审后的改动见 [084](084-critique-fixes.md)。
+
+**迁移 bingo 之前要先定的**：一个条目能不能先封存一部分。现在应用要把一条长回答拆成多个条目。
+
+**没有验证的**：只在 tmux 3.6b 里用过，没有试 Ghostty、kitty、iTerm2、WezTerm、xterm 和 Windows Terminal；`tests/next_tmux.rs` 在没有 tmux 的机器上会跳过。
+
+**帧耗时达标（在 084 之前测的）。** `cargo bench --bench next_frames --features next`，200×50，18,928 个条目（不少于 10 万行），各 2,000 帧。机器当时很忙，所以同时记墙上时间和本线程的运行时间：
 
 | 场景 | 墙上 p50 / p99 | 线程 p50 / p99 |
 |---|---|---|

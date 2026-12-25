@@ -1,8 +1,8 @@
 # inline 模式改窗口尺寸：等尺寸停下再画，变短的行整行重画
 
 - 日期：2026-12-25
-- 状态：实施中
-- 提交：无
+- 状态：已实施
+- 提交：`404cfbc` fix(next): keep every line when an inline app is resized；`dce7e8d` test(next): resize while a frame that moves the box is on its way
 - Brief：无
 
 ## 背景

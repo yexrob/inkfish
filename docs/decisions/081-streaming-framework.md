@@ -2,7 +2,7 @@
 
 - 日期：2026-12-25
 - 状态：实施中
-- 提交：无
+- 提交：`5164ddb` docs: record the new direction and the core design
 - Brief：无
 
 ## 背景
@@ -46,3 +46,4 @@ Claude 读了三个仓库和外部同类项目后给出的判断：
 
 ## 结果
 
+第 1 步完成，竖切成立，见 [082](082-vertical-slice.md)。第 2 至 4 步没有开始；新名字等用户选。
