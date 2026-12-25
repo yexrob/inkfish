@@ -1,7 +1,7 @@
 # 上层框架：新仓库，参照 Pastel 与 Ink UI
 
 - 日期：2026-10-21
-- 状态：部分实施（原语见 057，其余待做）
+- 状态：被 [081](081-streaming-framework.md) 取代；原语见 057
 - 提交：无
 - Brief：无。两份调研派给 Claude 子 agent（general-purpose），prompt 见会话记录，未存为 brief
 

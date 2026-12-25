@@ -42,7 +42,7 @@
 
 | 编号 | 日期 | 标题 | 状态 |
 |---|---|---|---|
-| [001](001-goal-and-approach.md) | 2026-10-19 | 项目目标与总体方案 | 已实施 |
+| [001](001-goal-and-approach.md) | 2026-10-19 | 项目目标与总体方案 | 目标被 081 取代 |
 | [002](002-skeleton-and-m0-test-port.md) | 2026-10-19 至 2026-10-20 | 骨架与 M0 测试移植 | 已实施 |
 | [003](003-event-loop-name-platform.md) | 2026-10-20 | 事件循环、写法、名字与平台 | 已实施 |
 | [004](004-component-scope.md) | 2026-10-20 | 核心组件范围 | 已实施 |
@@ -97,7 +97,7 @@
 | [053](053-windows-driver.md) | 2026-10-21 | Windows 驱动 `sys/windows.rs` | 已实施 |
 | [054](054-conpty-tests-ci.md) | 2026-10-21 | ConPTY 下的测试、三平台 CI 与 #969 实测 | 已实施 |
 | [055](055-release-0-1-1.md) | 2026-10-21 | 发布 0.1.1 | 已实施 |
-| [056](056-upper-framework.md) | 2026-10-21 | 上层框架：新仓库，参照 Pastel 与 Ink UI | 部分实施（原语见 057，其余待做） |
+| [056](056-upper-framework.md) | 2026-10-21 | 上层框架：新仓库，参照 Pastel 与 Ink UI | 被 081 取代 |
 | [057](057-runtime-primitives.md) | 2026-10-21 | 运行时原语：context、`Element: PartialEq`、`Callback` 与 `use_callback` | 已实施 |
 | [058](058-decision-records.md) | 2026-10-21 | 决策记录与记录规则 | 已实施 |
 | [059](059-rsx-props-derive.md) | 2026-10-21 | rsx 组件语法：`#[derive(Props)]` | 已实施 |
@@ -122,3 +122,5 @@
 | [078](078-tint-and-rows.md) | 2026-11-29 | 格子的底色覆盖与带折行标记的行 | 已实施 |
 | [079](079-state-offtree-controls.md) | 2026-11-29 | State 的同一性、渲染当中的树外渲染、context 快照、文字里的控制字节 | 已实施 |
 | [080](080-release-0-1-8.md) | 2026-11-29 | 发布 0.1.8 | 已实施 |
+| [081](081-streaming-framework.md) | 2026-12-25 | 改定位：长内容、流式终端应用的框架；两仓合一并改名 | 实施中 |
+| [082](082-vertical-slice.md) | 2026-12-25 | 竖切：新内核能不能撑起十万行会话 | 实施中 |

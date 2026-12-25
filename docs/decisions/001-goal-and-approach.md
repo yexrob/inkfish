@@ -1,7 +1,7 @@
 # 项目目标与总体方案
 
 - 日期：2026-10-19
-- 状态：已实施
+- 状态：已实施；目标被 [081](081-streaming-framework.md) 取代
 - 提交：`c23bb71` feat: scaffold crate and port Ink M0 tests（design.md 初版随骨架提交）
 - Brief：无
 
