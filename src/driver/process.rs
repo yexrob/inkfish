@@ -7,7 +7,7 @@ use std::sync::mpsc;
 use std::sync::{Arc, Mutex, Once, OnceLock};
 use std::thread::{self, ThreadId};
 
-use super::{Message, Post, stdin, sys};
+use super::{Message, Sender, stdin, sys};
 use crate::terminal::Terminal;
 
 /// Who handles SIGINT, SIGTERM and SIGHUP on Unix and console termination
@@ -19,7 +19,7 @@ pub enum Termination {
     Handled,
     /// ink-rs installs no handlers for termination signals or console events.
     /// The application handles them and ends its apps with
-    /// [`crate::Instance::unmount`] or [`crate::AppHandle::exit`].
+    /// [`crate::AppHandle::exit`].
     Application,
 }
 
@@ -37,15 +37,13 @@ impl std::error::Error for TerminationLocked {}
 
 /// Sets termination handling for every app in this process.
 ///
-/// The default is [`Termination::Handled`]. The first driver render fixes the
+/// The default is [`Termination::Handled`]. The first app that runs fixes the
 /// setting when it installs process handlers. Before that, calls replace the
 /// setting. After that, the same value returns `Ok(())`; a different value
-/// returns [`TerminationLocked`] and leaves the setting unchanged.
-/// Call this function at the start of `main`, before any library renders an app.
+/// returns [`TerminationLocked`] and leaves the setting unchanged. Call this
+/// function at the start of `main`, before any library runs an app.
 ///
-/// [`crate::testing::mount`] and [`crate::testing::render`] install no process
-/// handlers and neither use nor fix this setting. Panic restoration, resize,
-/// Unix suspend/resume and [`crate::Options::exit_on_ctrl_c`] are unchanged.
+/// Panics, resizes, Ctrl+Z and Ctrl+C typed into the app are not affected.
 pub fn set_termination(termination: Termination) -> Result<(), TerminationLocked> {
     let mut setting = registry().termination_setting.lock().unwrap();
     let (current, fixed) = &mut *setting;
@@ -71,7 +69,6 @@ pub(super) fn fix_termination() -> Termination {
 // -> failure only. No user code runs under these locks.
 struct RestoreState {
     stdout: Option<sys::Output>,
-    stderr: Option<sys::Output>,
     bytes: Vec<u8>,
     restored: bool,
     failure: Arc<Mutex<Failure>>,
@@ -101,16 +98,11 @@ impl RestoreState {
         self.failure.lock().unwrap().record(error);
     }
 
-    fn write(&mut self, bytes: &[u8], stderr: bool) {
+    fn write(&mut self, bytes: &[u8]) {
         if self.restored || self.failure.lock().unwrap().failed || bytes.is_empty() {
             return;
         }
-        let file = if stderr {
-            &mut self.stderr
-        } else {
-            &mut self.stdout
-        };
-        if let Some(file) = file
+        if let Some(file) = &mut self.stdout
             && let Err(error) = file.write_all(bytes).and_then(|()| file.flush())
         {
             self.record_error(error);
@@ -122,14 +114,13 @@ impl RestoreState {
             return;
         }
         let snapshot = bytes.map_or_else(|| std::mem::take(&mut self.bytes), <[u8]>::to_vec);
-        self.write(&snapshot, false);
+        self.write(&snapshot);
         self.restored = true;
     }
 }
 
 pub(super) struct ProcessTerminal {
     state: Arc<Mutex<RestoreState>>,
-    tty: bool,
     input: Arc<stdin::Target>,
     cell_pixels: Cell<Option<(u16, u16)>>,
     pub(super) tmux: bool,
@@ -137,11 +128,10 @@ pub(super) struct ProcessTerminal {
 }
 
 impl ProcessTerminal {
-    pub(super) fn new(sender: Arc<dyn Post>) -> Self {
+    pub(super) fn new(sender: Sender) -> Self {
         let failure = Arc::new(Mutex::new(Failure::default()));
         let mut state = RestoreState {
             stdout: None,
-            stderr: None,
             bytes: Vec::new(),
             restored: false,
             failure: failure.clone(),
@@ -150,13 +140,8 @@ impl ProcessTerminal {
             Ok(output) => state.stdout = Some(output),
             Err(error) => state.record_error(error),
         }
-        match sys::stderr() {
-            Ok(output) => state.stderr = Some(output),
-            Err(error) => state.record_error(error),
-        }
         Self {
             state: Arc::new(Mutex::new(state)),
-            tty: sys::stdout_is_tty(),
             input: Arc::new(stdin::Target::new(sender, failure)),
             cell_pixels: Cell::new(None),
             tmux: false,
@@ -164,7 +149,7 @@ impl ProcessTerminal {
         }
     }
 
-    pub(super) fn register(&self, sender: Arc<dyn Post>) -> Registration {
+    pub(super) fn register(&self, sender: Sender) -> Registration {
         install_panic_hook();
         let events = sys::install_events(registry().default_signals.clone());
         if let Err(error) = events {
@@ -197,10 +182,6 @@ impl Terminal for ProcessTerminal {
         sys::stop_process();
     }
 
-    fn stdin_is_tty(&self) -> bool {
-        sys::stdin_is_tty()
-    }
-
     fn set_raw_mode(&mut self, enabled: bool) {
         if enabled
             && (self
@@ -224,15 +205,7 @@ impl Terminal for ProcessTerminal {
 
     fn write(&mut self, bytes: &[u8], restore: &[u8]) {
         let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
-        state.write(bytes, false);
-        if !state.restored {
-            state.bytes = restore.to_vec();
-        }
-    }
-
-    fn write_stderr(&mut self, bytes: &[u8], restore: &[u8]) {
-        let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
-        state.write(bytes, true);
+        state.write(bytes);
         if !state.restored {
             state.bytes = restore.to_vec();
         }
@@ -257,17 +230,17 @@ impl Terminal for ProcessTerminal {
         self.cell_pixels.set(size.and_then(|size| size.cell_pixels));
         size.map(|size| size.cells)
     }
+
     fn cell_pixels(&self) -> Option<(u16, u16)> {
         self.cell_pixels.get()
     }
+
     fn tmux(&self) -> bool {
         self.tmux
     }
+
     fn graphics_allowed(&self) -> bool {
         self.graphics_allowed
-    }
-    fn is_tty(&self) -> bool {
-        self.tty
     }
 }
 
@@ -275,7 +248,7 @@ struct Entry {
     input: Arc<stdin::Target>,
     state: Arc<Mutex<RestoreState>>,
     owner: ThreadId,
-    sender: Arc<dyn Post>,
+    sender: Sender,
     in_loop: AtomicBool,
 }
 
@@ -336,8 +309,8 @@ impl Registration {
 
     pub(super) fn enter_loop(&mut self) {
         let entries = registry().entries.lock().unwrap();
-        // A sync wait blocks every loop on this thread, including concurrent
-        // Tokio apps. Their cleanups cannot run until this registration drops.
+        // An app run from a handler of another blocks the loop of that one,
+        // whose cleanups cannot run until this registration drops.
         self.suspended = entries
             .iter()
             .filter(|entry| entry.owner == self.entry.owner && entry.in_loop.load(Ordering::SeqCst))
@@ -371,17 +344,8 @@ impl Drop for Registration {
 fn install_panic_hook() {
     static HOOK: Once = Once::new();
     HOOK.call_once(|| {
-        let _install = crate::runtime::panic::HOOK_INSTALL
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
         let previous = panic::take_hook();
         panic::set_hook(Box::new(move |info| {
-            // If installed after the core hook, delegate capture to it. If
-            // installed before it, caught panics never reach this hook.
-            if crate::runtime::panic::capturing() {
-                previous(info);
-                return;
-            }
             // Do not hold the registry while waiting on a terminal: its owner
             // may be in this hook trying to snapshot the same registry.
             let entries = registry().entries.lock().unwrap().clone();

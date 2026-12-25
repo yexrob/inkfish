@@ -1,5 +1,4 @@
-/// Border drawing characters. The named styles match the cli-boxes set that
-/// Ink uses.
+/// The characters a border is drawn with.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum BorderStyle {
     /// `┌─┐│┘─└│`

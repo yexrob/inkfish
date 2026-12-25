@@ -14,7 +14,7 @@ use super::state::find;
 use super::style::{Attrs, Style};
 use super::workshop::{Task, Workshop};
 use crate::Color;
-use crate::runtime::{AppHandle, UpdateQueue};
+use crate::handle::{AppHandle, UpdateQueue};
 use worker::Progress;
 
 /// How far ahead of what is on show to work, in bytes.

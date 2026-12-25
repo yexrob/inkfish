@@ -16,31 +16,20 @@ all-features = true
 rustdoc-args = ["--cfg", "docsrs"]
 targets = ["x86_64-unknown-linux-gnu", "aarch64-apple-darwin", "x86_64-pc-windows-msvc"]
 
-[workspace]
-members = ["macros"]
-
 [features]
-default = ["tokio", "macros"]
-tokio = ["dep:tokio"]
-macros = ["dep:ink-rs-macros"]
-# The next core, under construction; see docs/next.md. Not covered by semver.
-next = []
-# Pictures in the next core, from PNG, JPEG, WebP and GIF.
+# Pictures from PNG, JPEG, WebP and GIF.
 image = ["dep:image"]
-# Colors for source code in the next core.
+# Colors for source code.
 highlight = ["dep:syntect", "dep:two-face"]
-# Markdown in the next core.
+# Markdown, also while it is being written.
 markdown = ["dep:pulldown-cmark"]
 
 [dependencies]
 image = { version = "0.25", optional = true, default-features = false, features = ["png", "jpeg", "gif", "webp"] }
-ink-rs-macros = { path = "macros", version = "0.1.1", optional = true }
 pulldown-cmark = { version = "0.13", optional = true, default-features = false }
-tokio = { version = "1.54", optional = true, default-features = false, features = ["rt", "sync", "time"] }
 syntect = { version = "5.3", optional = true, default-features = false, features = ["parsing", "regex-fancy"] }
 two-face = { version = "0.5", optional = true, default-features = false, features = ["syntect-fancy"] }
 taffy = { version = "0.15", default-features = false, features = ["std", "taffy_tree", "flexbox", "grid"] }
-unicode-normalization = "0.1"
 unicode-segmentation = "1.13"
 
 [target.'cfg(unix)'.dependencies]
@@ -52,7 +41,6 @@ signal-hook = { version = "0.3", default-features = false, features = ["iterator
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_System_Console", "Win32_System_Threading", "Win32_UI_Input_KeyboardAndMouse"] }
 
 [dev-dependencies]
-tokio = { version = "1.54", features = ["rt", "sync", "time", "macros", "test-util"] }
 portable-pty = "0.9"
 vt100 = "0.16"
 
@@ -60,163 +48,27 @@ vt100 = "0.16"
 rustix = { version = "1", features = ["time"] }
 
 [[example]]
-name = "alternate-screen"
-required-features = ["macros"]
-
-[[example]]
-name = "aria"
-required-features = ["macros"]
-
-[[example]]
-name = "border-backgrounds"
-required-features = ["macros"]
-
-[[example]]
-name = "borders"
-required-features = ["macros"]
-
-[[example]]
-name = "box-backgrounds"
-required-features = ["macros"]
-
-[[example]]
-name = "chat"
-required-features = ["macros"]
-
-[[example]]
-name = "counter"
-required-features = ["macros"]
-
-[[example]]
-name = "cursor-ime"
-required-features = ["macros"]
-
-[[example]]
-name = "frame-rate"
-required-features = ["macros"]
-
-[[example]]
-name = "incremental-rendering"
-required-features = ["macros"]
-
-[[example]]
-name = "jest"
-required-features = ["tokio", "macros"]
-
-[[example]]
-name = "justify-content"
-required-features = ["macros"]
-
-[[example]]
 name = "next-chat"
-required-features = ["next", "markdown", "highlight"]
+required-features = ["markdown", "highlight"]
 
 [[example]]
 name = "next-image"
-required-features = ["next", "image"]
-
-[[example]]
-name = "render-throttle"
-required-features = ["macros"]
-
-[[example]]
-name = "scroll"
-required-features = ["macros"]
-
-[[example]]
-name = "select-input"
-required-features = ["macros"]
-
-[[example]]
-name = "static"
-required-features = ["macros"]
-
-[[example]]
-name = "subprocess-output"
-required-features = ["tokio", "macros"]
-
-[[example]]
-name = "suspend-terminal"
-required-features = ["macros"]
-
-[[example]]
-name = "table"
-required-features = ["macros"]
-
-[[example]]
-name = "terminal-resize"
-required-features = ["macros"]
-
-[[example]]
-name = "use-animation"
-required-features = ["macros"]
-
-[[example]]
-name = "use-focus"
-required-features = ["macros"]
-
-[[example]]
-name = "use-focus-with-id"
-required-features = ["macros"]
-
-[[example]]
-name = "use-input"
-required-features = ["macros"]
-
-[[example]]
-name = "use-stderr"
-required-features = ["macros"]
-
-[[example]]
-name = "use-stdout"
-required-features = ["macros"]
+required-features = ["image"]
 
 [[test]]
-name = "pty"
-harness = false
+name = "next_image"
+required-features = ["image"]
 
 [[test]]
-name = "examples"
-required-features = ["macros"]
-
-[[bench]]
-name = "next_frames"
-harness = false
-required-features = ["next", "markdown", "highlight"]
-
-[[test]]
-name = "next_tmux"
-required-features = ["next"]
+name = "next_markdown"
+required-features = ["markdown", "highlight"]
 
 [[test]]
 name = "next_pty"
 harness = false
-required-features = ["next", "markdown", "highlight"]
+required-features = ["markdown", "highlight"]
 
-[[test]]
-name = "examples_pty"
+[[bench]]
+name = "next_frames"
 harness = false
-required-features = ["macros"]
-
-[[test]]
-name = "next_image"
-required-features = ["next", "image"]
-
-[[test]]
-name = "next"
-required-features = ["next"]
-
-[[test]]
-name = "next_components"
-required-features = ["next"]
-
-[[test]]
-name = "next_markdown"
-required-features = ["next", "markdown"]
-
-# Without this the tests spend most of their time preparing grammars.
-[profile.dev.package]
-fancy-regex.opt-level = 2
-regex-automata.opt-level = 2
-regex-syntax.opt-level = 2
-syntect.opt-level = 2
+required-features = ["markdown", "highlight"]

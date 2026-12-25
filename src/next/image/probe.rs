@@ -1,6 +1,6 @@
 //! Asks the terminal whether it can draw pictures among text.
 
-use crate::runtime::passthrough;
+use super::passthrough;
 
 /// What the terminal has answered so far.
 ///

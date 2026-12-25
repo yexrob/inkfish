@@ -12,8 +12,7 @@ use std::sync::Arc;
 
 use taffy::prelude::{AvailableSpace, LengthPercentageAuto, Size, TaffyZero};
 
-use super::element::Element;
-use crate::Key;
+use super::element::{Element, Key};
 
 pub(super) use diacritics::DIACRITICS;
 pub(super) use gallery::{Gallery, Shown};
@@ -222,6 +221,22 @@ fn contain(size: (u32, u32), bounds: (u32, u32)) -> (u32, u32) {
         .min(1.0);
     let scaled = |size: u32, bound| ((f64::from(size) * scale).round() as u32).clamp(1, bound);
     (scaled(size.0, bounds.0), scaled(size.1, bounds.1))
+}
+
+/// Hands `bytes` through tmux to the terminal around it.
+fn passthrough(bytes: &[u8], tmux: bool) -> Vec<u8> {
+    if !tmux {
+        return bytes.to_vec();
+    }
+    let mut wrapped = b"\x1bPtmux;".to_vec();
+    for &byte in bytes {
+        wrapped.push(byte);
+        if byte == 0x1b {
+            wrapped.push(byte);
+        }
+    }
+    wrapped.extend_from_slice(b"\x1b\\");
+    wrapped
 }
 
 #[cfg(test)]

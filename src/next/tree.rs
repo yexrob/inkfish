@@ -11,7 +11,7 @@ use taffy::prelude::{
 };
 
 use super::cell::Rect;
-use super::element::{Component, Content, Element, Look, View};
+use super::element::{Component, Content, Element, Key, Look, View};
 use super::highlight::SheetRef;
 use super::hooks::{Hook, Scope};
 use super::image::Image;
@@ -19,7 +19,6 @@ use super::list::ListNode;
 use super::screen::Mode;
 use super::state::Store;
 use super::text::{Editing, Lines, Shape, Text, floor_offset};
-use crate::Key;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(super) struct NodeId {

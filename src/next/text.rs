@@ -12,7 +12,7 @@ use super::gutter::{Gutter, Patch};
 use super::highlight::Code;
 use super::style::Style;
 use crate::Color;
-use crate::text::width::grapheme_width;
+use crate::width::grapheme_width;
 
 /// What happens to a line wider than its box.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -724,7 +724,7 @@ pub(super) fn floor_offset(text: &str, offset: usize) -> usize {
     offset
 }
 
-fn width(text: &str, range: Range<usize>) -> usize {
+pub(super) fn width(text: &str, range: Range<usize>) -> usize {
     clusters(text, range).fold(0, |column, cluster| column + cluster.width_at(column))
 }
 

@@ -15,7 +15,7 @@ use super::screen::{Mode, ScreenState};
 use super::timer::Timers;
 use super::track::{Readers, Watched};
 use super::tree::NodeId;
-use crate::runtime::UpdateQueue;
+use crate::handle::UpdateQueue;
 
 thread_local! {
     static STORES: RefCell<HashMap<u64, Weak<Store>>> = RefCell::default();

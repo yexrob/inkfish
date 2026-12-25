@@ -242,14 +242,6 @@ fn control_sequence(input: &str, prefix: usize) -> ControlSequence {
     ControlSequence::Pending
 }
 
-pub(crate) fn is_complete_control_sequence(input: &str) -> bool {
-    input.starts_with('\x1b')
-        && matches!(
-            control_sequence(input, if input.starts_with("\x1b\x1b") { 2 } else { 1 }),
-            ControlSequence::Complete(end) if end == input.len()
-        )
-}
-
 fn escape_sequence_len(input: &str) -> Option<usize> {
     let double = input.starts_with("\x1b\x1b");
     match control_sequence(input, if double { 2 } else { 1 }) {

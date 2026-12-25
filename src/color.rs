@@ -3,8 +3,8 @@ use std::str::FromStr;
 
 /// A terminal color.
 ///
-/// The sixteen named colors follow chalk's names: `Gray` is chalk's
-/// `blackBright`, and the `Bright*` variants are chalk's `*Bright`.
+/// The named ones are the sixteen of the terminal's own palette; `Gray` is its
+/// bright black.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Color {
     Black,
@@ -25,9 +25,7 @@ pub enum Color {
     BrightWhite,
     Ansi256(u8),
     Rgb(u8, u8, u8),
-    /// The terminal's default foreground or background, without adding SGR.
-    /// On a Text's `background_color`, stops the enclosing View's background,
-    /// like Ink's `backgroundColor=""`; an outer Text's styling applies.
+    /// The terminal's default foreground or background.
     Reset,
 }
 
@@ -41,7 +39,7 @@ impl Color {
         }
     }
 
-    /// Prop colors follow chalk; embedded SGR bypasses this conversion.
+    /// The nearest color a terminal of that level has, by chalk's rules.
     pub(crate) fn at_level(self, level: ColorLevel) -> Option<Self> {
         if self == Self::Reset || level == ColorLevel::None {
             return None;
@@ -163,14 +161,14 @@ fn ansi256_to_basic(n: u8) -> Color {
     Color::from_ansi16(index + if r.max(g).max(b) == 1.0 { 8 } else { 0 })
 }
 
-// Ink src/colorize.ts uses ECMAScript \s (BOM included, NEL excluded).
+// ECMAScript's \s: with the byte order mark, without NEL.
 fn color_whitespace(c: char) -> bool {
     matches!(c, '\t'..='\r' | ' ' | '\u{a0}' | '\u{1680}' | '\u{2000}'..='\u{200a}'
         | '\u{2028}' | '\u{2029}' | '\u{202f}' | '\u{205f}' | '\u{3000}' | '\u{feff}')
 }
 
-/// Parses Ink's color strings: chalk names (`"red"`, `"redBright"`,
-/// `"gray"`), `"#ff8800"`, `"rgb(255, 136, 0)"` and `"ansi256(208)"`.
+/// Parses names as chalk has them (`"red"`, `"redBright"`, `"gray"`),
+/// `"#ff8800"`, `"rgb(255, 136, 0)"` and `"ansi256(208)"`.
 impl FromStr for Color {
     type Err = ParseColorError;
 

@@ -355,35 +355,5 @@ fn legacy_function_key(input: &str) -> Option<(String, u32)> {
     }
 }
 
-pub(crate) fn is_non_alphanumeric_key(name: &str) -> bool {
-    matches!(
-        name,
-        "up" | "down"
-            | "left"
-            | "right"
-            | "clear"
-            | "end"
-            | "home"
-            | "insert"
-            | "delete"
-            | "pageup"
-            | "pagedown"
-            | "tab"
-            | "backspace"
-            | "f1"
-            | "f2"
-            | "f3"
-            | "f4"
-            | "f5"
-            | "f6"
-            | "f7"
-            | "f8"
-            | "f9"
-            | "f10"
-            | "f11"
-            | "f12"
-    )
-}
-
 #[cfg(test)]
 mod tests;

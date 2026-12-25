@@ -11,10 +11,11 @@ use std::time::Duration;
 
 use super::decode::{self, Blocks};
 use super::probe::{Probe, Reply, questions};
-use super::{Grid, Image, Limits, Picture};
+use super::{Grid, Image, Limits, Picture, passthrough};
+use crate::handle::{AppHandle, UpdateQueue};
 use crate::next::state::find;
+use crate::next::text::width;
 use crate::next::workshop::{Task, Workshop};
-use crate::runtime::{AppHandle, UpdateQueue, passthrough};
 use crate::terminal::Terminal;
 use crate::{Color, ColorLevel};
 
@@ -248,7 +249,7 @@ impl Gallery {
         rows: Option<usize>,
     ) -> (usize, usize) {
         if self.has_only_words(image) {
-            let width = crate::text_width(&image.alt);
+            let width = width(&image.alt, 0..image.alt.len());
             return (columns.map_or(width, |columns| columns.min(width)), 1);
         }
         let limit = |cells: usize| u16::try_from(cells).unwrap_or(u16::MAX);

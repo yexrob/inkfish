@@ -19,16 +19,11 @@ use super::super::{process, stdin};
 pub(in crate::driver) type Output = File;
 pub(in crate::driver) type SavedMode = Termios;
 pub(in crate::driver) type Termination = i32;
-pub(in crate::driver) const JOB_CONTROL: bool = true;
 
 // Duplicated fds bypass std::io::Stdout's LineWriter: a synchronized
 // operation containing newlines reaches File::write_all as one buffer.
 pub(in crate::driver) fn stdout() -> io::Result<Output> {
     io::stdout().as_fd().try_clone_to_owned().map(File::from)
-}
-
-pub(in crate::driver) fn stderr() -> io::Result<Output> {
-    io::stderr().as_fd().try_clone_to_owned().map(File::from)
 }
 
 pub(in crate::driver) fn stdout_is_tty() -> bool {
@@ -39,10 +34,10 @@ pub(in crate::driver) fn stdin_is_tty() -> bool {
     io::stdin().is_terminal()
 }
 
-pub(in crate::driver) fn size() -> Option<crate::terminal::TerminalSize> {
+pub(in crate::driver) fn size() -> Option<super::Size> {
     rustix::termios::tcgetwinsize(io::stdout())
         .ok()
-        .map(|size| crate::terminal::TerminalSize {
+        .map(|size| super::Size {
             cells: (size.ws_col, size.ws_row),
             cell_pixels: size
                 .ws_xpixel
@@ -178,7 +173,7 @@ pub(in crate::driver) fn install_events(
         let mut handled = vec![SIGWINCH, SIGTSTP, SIGCONT];
         if termination == crate::Termination::Handled {
             // signal-hook retains its OS handler after unregister. Leave conditional
-            // defaults installed, gated by live apps (Ink signal-exit unsubscribes).
+            // defaults installed, gated by live apps.
             for signal in [SIGINT, SIGTERM, SIGHUP] {
                 signal_hook::flag::register_conditional_default(signal, default_signals.clone())?;
                 handled.push(signal);
@@ -226,20 +221,20 @@ pub(in crate::driver) fn stop_process() {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::driver::Message;
     use crate::driver::stdin::Target;
+    use crate::driver::{Message, Sender};
     use std::sync::mpsc;
     use std::time::Duration;
 
     fn target() -> (Arc<Target>, mpsc::Receiver<Message>) {
         let (sender, receiver) = mpsc::channel();
         (
-            Arc::new(Target::new(Arc::new(sender), Arc::default())),
+            Arc::new(Target::new(Sender(sender), Arc::default())),
             receiver,
         )
     }
 
-    // Native rules absent from Ink's PTY cases: last-acquired routing,
+    // Rules the terminal tests do not reach: last-acquired routing,
     // fallback to the previous holder, and EOF delivery without an I/O error.
     #[test]
     fn reader_routes_to_last_holder_and_reports_eof() {

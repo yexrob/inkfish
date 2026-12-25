@@ -3,16 +3,16 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use super::process::Failure;
-use super::{Message, Post, sys};
+use super::{Message, Sender, sys};
 
 pub(super) struct Target {
-    pub(super) sender: Arc<dyn Post>,
+    pub(super) sender: Sender,
     pub(super) failure: Arc<Mutex<Failure>>,
     closed: AtomicBool,
 }
 
 impl Target {
-    pub(super) fn new(sender: Arc<dyn Post>, failure: Arc<Mutex<Failure>>) -> Self {
+    pub(super) fn new(sender: Sender, failure: Arc<Mutex<Failure>>) -> Self {
         Self {
             sender,
             failure,

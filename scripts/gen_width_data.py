@@ -1,4 +1,4 @@
-"""Generate string-width tables in src/text/width_data.rs from Unicode 18.0.0.
+"""Generate string-width tables in src/width/data.rs from Unicode 18.0.0.
 
 Download these files into DATA_DIR:
 https://www.unicode.org/Public/18.0.0/ucd/extracted/DerivedGeneralCategory.txt
@@ -51,7 +51,6 @@ def ranges(points):
 
 
 def generate(data_dir):
-    mark = properties(data_dir, "DerivedGeneralCategory.txt", {"Mn", "Mc", "Me"})
     spacing_mark = properties(data_dir, "DerivedGeneralCategory.txt", {"Mc"})
     # string-width's visibleCharacterRegex excludes Mn/Me, but keeps Mc visible.
     # Its Surrogate category is omitted: Rust char contains Unicode scalars only.
@@ -80,7 +79,6 @@ def generate(data_dir):
             tags.add(sequence)
 
     tables = {
-        "MARK": mark,
         "SPACING_MARK": spacing_mark,
         "INVISIBLE": invisible,
         "PICTOGRAPHIC": pictographic,
@@ -115,7 +113,7 @@ def check(path, generated):
         return 1
     current = path.read_bytes()
     if current == generated:
-        print("width_data.rs is up to date")
+        print("data.rs is up to date")
         return 0
     pattern = rb"pub\(super\) const (\w+): [^\n]+\n.*?^\];\n"
     old = {match[1]: match[0] for match in re.finditer(pattern, current, re.M | re.S)}
@@ -139,7 +137,7 @@ def main():
         generated = generate(args.data_dir)
     except (OSError, ValueError) as error:
         parser.error(str(error))
-    path = Path(__file__).resolve().parents[1] / "src/text/width_data.rs"
+    path = Path(__file__).resolve().parents[1] / "src/width/data.rs"
     if args.check:
         return check(path, generated)
     path.write_bytes(generated)

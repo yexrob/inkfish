@@ -8,19 +8,9 @@ pub(super) fn graphics_allowed(env: impl Fn(&str) -> Option<String>) -> bool {
         && env("KONSOLE_VERSION").is_none()
 }
 
-pub(super) fn in_ci(env: impl Fn(&str) -> Option<String>) -> bool {
-    ["CI", "CONTINUOUS_INTEGRATION"]
-        .iter()
-        .any(|key| env(key).is_some_and(|value| value != "0" && value != "false"))
-}
-
-// Chalk's vendored supports-color, for fd 1. Libraries do not consume argv.
-pub(super) fn color_level(
-    tty: bool,
-    windows: bool,
-    env: impl Fn(&str) -> Option<String>,
-) -> ColorLevel {
-    let level = detect_color(tty, windows, env);
+// Chalk's vendored supports-color, for a terminal.
+pub(super) fn color_level(windows: bool, env: impl Fn(&str) -> Option<String>) -> ColorLevel {
+    let level = detect_color(windows, env);
     match level {
         0 => ColorLevel::None,
         1 => ColorLevel::Basic,
@@ -29,7 +19,7 @@ pub(super) fn color_level(
     }
 }
 
-fn detect_color(tty: bool, windows: bool, env: impl Fn(&str) -> Option<String>) -> u8 {
+fn detect_color(windows: bool, env: impl Fn(&str) -> Option<String>) -> u8 {
     let force = env("FORCE_COLOR");
     let force = match force.as_deref() {
         None => None,
@@ -49,9 +39,6 @@ fn detect_color(tty: bool, windows: bool, env: impl Fn(&str) -> Option<String>) 
     };
     if env("TF_BUILD").is_some() && env("AGENT_NAME").is_some() {
         return 1;
-    }
-    if !tty && force.is_none() {
-        return 0;
     }
     let min = force.unwrap_or(0);
     let term = env("TERM").unwrap_or_default();

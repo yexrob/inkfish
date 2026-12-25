@@ -8,7 +8,7 @@ use std::ops::Range;
 use std::rc::Rc;
 
 use super::cell::{Buffer, Pool, Rect};
-use super::element::Element;
+use super::element::{Element, Key};
 use super::feed::{Feed, FeedSource, Source};
 use super::paint::Painter;
 use super::screen::Mode;
@@ -19,7 +19,7 @@ use super::state::Handle;
 use super::style::{Attrs, Style};
 use super::text::{Text, line_around, word_around};
 use super::tree::{NodeId, TextBox, Tree, loose_texts};
-use crate::{Color, Key};
+use crate::Color;
 
 /// Items kept mounted on each side of the window.
 const KEPT: usize = 16;

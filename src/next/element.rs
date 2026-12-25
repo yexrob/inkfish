@@ -16,7 +16,42 @@ use super::image::Image;
 use super::list::List;
 use super::style::Style;
 use super::text::{Spans, Text};
-use crate::{BorderStyle, Color, Key};
+use crate::{BorderStyle, Color};
+
+/// What tells an element from its siblings. A number and its digits are the
+/// same key.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Key(String);
+
+impl From<String> for Key {
+    fn from(value: String) -> Self {
+        Self(value)
+    }
+}
+
+impl From<&str> for Key {
+    fn from(value: &str) -> Self {
+        Self(value.to_owned())
+    }
+}
+
+impl From<&String> for Key {
+    fn from(value: &String) -> Self {
+        Self(value.clone())
+    }
+}
+
+macro_rules! integer_keys {
+    ($($integer:ty),*) => {$(impl From<$integer> for Key {
+        fn from(value: $integer) -> Self {
+            Self(value.to_string())
+        }
+    })*};
+}
+
+integer_keys!(
+    i8, i16, i32, i64, i128, isize, u8, u16, u32, u64, u128, usize
+);
 
 /// A piece of the interface, made from a [`View`], [`Text`], [`Image`],
 /// [`List`] or [`component`]. `None` and `()` show nothing but keep their place among

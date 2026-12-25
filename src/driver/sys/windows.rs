@@ -23,7 +23,6 @@ use super::super::{process, stdin};
 
 pub(in crate::driver) type SavedMode = u32;
 pub(in crate::driver) type Termination = u32;
-pub(in crate::driver) const JOB_CONTROL: bool = false;
 
 pub(in crate::driver) struct Output {
     file: File,
@@ -81,10 +80,6 @@ pub(in crate::driver) fn stdout() -> io::Result<Output> {
     Output::new(io::stdout().as_handle())
 }
 
-pub(in crate::driver) fn stderr() -> io::Result<Output> {
-    Output::new(io::stderr().as_handle())
-}
-
 fn mode(handle: BorrowedHandle<'_>) -> io::Result<u32> {
     let mut mode = 0;
     // SAFETY: handle is borrowed for the call and mode is an initialized out-parameter.
@@ -106,16 +101,13 @@ fn enable_vt_output() {
     static VT: Once = Once::new();
     VT.call_once(|| {
         let stdout = io::stdout();
-        let stderr = io::stderr();
-        for handle in [stdout.as_handle(), stderr.as_handle()] {
-            if let Ok(mode) = mode(handle) {
-                // libuv leaves VT enabled at unmount. Keep LF's return to column 0;
-                // do not add DISABLE_NEWLINE_AUTO_RETURN or change the code page.
-                let _ = set_mode(
-                    handle,
-                    mode | ENABLE_PROCESSED_OUTPUT | ENABLE_VIRTUAL_TERMINAL_PROCESSING,
-                );
-            }
+        if let Ok(mode) = mode(stdout.as_handle()) {
+            // It stays enabled after the app, as with libuv. Keep LF's return to
+            // column 0; do not add DISABLE_NEWLINE_AUTO_RETURN or change the code page.
+            let _ = set_mode(
+                stdout.as_handle(),
+                mode | ENABLE_PROCESSED_OUTPUT | ENABLE_VIRTUAL_TERMINAL_PROCESSING,
+            );
         }
     });
 }
@@ -129,14 +121,14 @@ pub(in crate::driver) fn stdin_is_tty() -> bool {
     mode(io::stdin().as_handle()).is_ok()
 }
 
-pub(in crate::driver) fn size() -> Option<crate::terminal::TerminalSize> {
+pub(in crate::driver) fn size() -> Option<super::Size> {
     let stdout = io::stdout();
     let mut info = CONSOLE_SCREEN_BUFFER_INFO::default();
     // SAFETY: stdout supplies the handle and info is an initialized out-parameter.
     if unsafe { GetConsoleScreenBufferInfo(stdout.as_raw_handle(), &mut info) } == 0 {
         return None;
     }
-    Some(crate::terminal::TerminalSize {
+    Some(super::Size {
         cells: (
             info.dwSize.X as u16,
             (i32::from(info.srWindow.Bottom) - i32::from(info.srWindow.Top) + 1) as u16,

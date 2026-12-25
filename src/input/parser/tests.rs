@@ -564,7 +564,7 @@ fn splits_interleaved_text_and_0x7f_backspace_characters() {
     );
 }
 
-// Ink keeps CR and TAB in the text run; ink-rs splits them so keys read
+// Ink keeps CR and TAB in the text run; this splits them so keys read
 // together are not lost.
 #[test]
 fn splits_carriage_return_from_text() {
@@ -733,7 +733,7 @@ fn paste_event_delivers_backspace_chars_verbatim_without_splitting() {
 }
 
 #[test]
-fn is_complete_control_sequence_accepts_every_complete_csi_and_ss3_form_the_parser_emits() {
+fn every_complete_csi_and_ss3_form_is_one_event() {
     for sequence in [
         "\u{1b}[A",
         "\u{1b}[I",
@@ -746,35 +746,10 @@ fn is_complete_control_sequence_accepts_every_complete_csi_and_ss3_form_the_pars
         "\u{1b}\u{1b}[A",
         "\u{1b}\u{1b}O5D",
     ] {
-        assert!(
-            is_complete_control_sequence(sequence),
-            "Sequence: {sequence:?}"
-        );
         assert_eq!(
             parse_chunks(&[sequence]),
             vec![InputEvent::Text(sequence.into())]
         );
-    }
-}
-
-#[test]
-fn is_complete_control_sequence_rejects_partial_sequences_and_escaped_code_points() {
-    for input in [
-        "",
-        "q",
-        "\u{1b}",
-        "\u{1b}[",
-        "\u{1b}[1;",
-        "\u{1b}[[",
-        "\u{1b}O",
-        "\u{1b}O1",
-        "\u{1b}x",
-        "\u{1b}\u{1b}",
-        "\u{1b}\u{1b}x",
-        "\u{1b}[1$",
-        "\u{1b}[Aq",
-    ] {
-        assert!(!is_complete_control_sequence(input), "Input: {input:?}");
     }
 }
 
@@ -892,7 +867,6 @@ fn sgr_mouse_button_byte_maps_actions_and_modifiers() {
     ] {
         for modifiers in [0, 4, 8, 16, 28] {
             let sequence = format!("\x1b[<{};10;20{end}", button + modifiers);
-            assert!(is_complete_control_sequence(&sequence));
             assert_eq!(
                 parse_chunks(&[&sequence]),
                 vec![InputEvent::Mouse(MouseEvent {

@@ -11,10 +11,10 @@ use super::paint::{Painter, Target};
 use super::screen::{Mode, Output};
 use super::state::Store;
 use super::tree::{Kind, NodeId, Tree};
+use crate::handle::ExitResult;
 use crate::input::keypress::parse_keypress;
 use crate::input::parser::{InputEvent, InputParser};
 use crate::input::{MouseButton, MouseEvent, MouseKind};
-use crate::runtime::ExitResult;
 use crate::terminal::Terminal;
 use crate::{ColorLevel, Error};
 
@@ -144,7 +144,7 @@ impl App {
         app
     }
 
-    pub(crate) fn queue(&self) -> &std::sync::Arc<crate::runtime::UpdateQueue> {
+    pub(crate) fn queue(&self) -> &std::sync::Arc<crate::handle::UpdateQueue> {
         &self.store.queue
     }
 
