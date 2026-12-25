@@ -97,9 +97,16 @@ impl Tmux {
 
 impl Drop for Tmux {
     fn drop(&mut self) {
-        let _ = Command::new("tmux")
-            .args(["-L", &self.socket, "kill-server"])
-            .output();
+        let tmux = |arguments: &[&str]| {
+            let mut tmux = Command::new("tmux");
+            tmux.args(["-L", &self.socket]).args(arguments).output()
+        };
+        let path = tmux(&["display-message", "-p", "#{socket_path}"]);
+        let _ = tmux(&["kill-server"]);
+        // tmux leaves its socket behind.
+        if let Some(path) = path.ok().and_then(|it| String::from_utf8(it.stdout).ok()) {
+            let _ = std::fs::remove_file(path.trim());
+        }
     }
 }
 
@@ -257,23 +264,47 @@ fn a_terminal_that_shrinks_and_grows_back_is_drawn_again() {
     session.check(&format!("a b c d e f {}", asked(60)));
 }
 
+/// The size changes when a frame has been written and tmux has not read it.
+fn late(before: &str, after: &str, (columns, rows): (u16, u16)) -> Option<Session> {
+    let name = format!("late-{columns}-{rows}");
+    let mut session = Session::open(&name, 60, 20, 40)?;
+    session.answer(before);
+    let answer = session.answer;
+    session.feed.update(answer, |answer| *answer = after.into());
+    session.harness.advance(FRAME);
+    let late = session.harness.take_output();
+    assert!(!late.is_empty());
+    session.tmux.resize(columns, rows);
+    session.tmux.write(&late);
+    session.harness.resize(columns, rows);
+    session.advance(SETTLED);
+    Some(session)
+}
+
 #[test]
 fn a_frame_on_its_way_while_the_size_changes_erases_nothing_above() {
-    for (columns, rows) in [(60, 12), (45, 20), (35, 12), (59, 19), (20, 14)] {
-        let Some(mut session) = Session::open("late", 60, 20, 40) else {
+    let before = "one two three four five six seven eight nine\nten";
+    let check = |size: (u16, u16)| {
+        let after = format!("{before} eleven");
+        let Some(session) = late(before, &after, size) else {
             return;
         };
-        session.answer("one two three four five six seven eight nine\nten");
-        let text = "one two three four five six seven eight nine\nten eleven";
-        let answer = session.answer;
-        session.feed.update(answer, |answer| *answer = text.into());
-        session.harness.advance(FRAME);
-        let late = session.harness.take_output();
-        assert!(late.contains("eleven"));
-        session.tmux.resize(columns, rows);
-        session.tmux.write(&late);
-        session.harness.resize(columns, rows);
-        session.advance(SETTLED);
-        session.check(&format!("{text} {}", asked(columns.into())));
-    }
+        session.check(&format!("{after} {}", asked(size.0.into())));
+        drop(session);
+        // The box moves, and its rows wrap over each other.
+        for more in ["eleven\ntwelve\nthirteen", "\n\n\n\n\n\nend"] {
+            let after = format!("{before}{more}");
+            let session = late(before, &after, size).expect("there is a tmux");
+            let transcript = session.tmux.transcript();
+            let questions = transcript
+                .lines()
+                .filter(|line| line.starts_with("question-"));
+            assert_eq!(questions.count(), 40, "{after:?} at {size:?}: {transcript}");
+        }
+    };
+    std::thread::scope(|scope| {
+        for size in [(60, 12), (45, 20), (35, 12), (59, 19), (20, 14)] {
+            scope.spawn(move || check(size));
+        }
+    });
 }
