@@ -111,8 +111,6 @@ pub(super) struct Output {
     /// Row and column of the cursor. A column equal to the width is the
     /// terminal's pending-wrap position.
     cursor: (usize, usize),
-    /// The last row that exists; going further takes line feeds.
-    reached: usize,
     /// Where the cursor goes when the app ends.
     rest: (usize, usize),
     declared: Option<(usize, usize)>,
@@ -160,7 +158,14 @@ impl Output {
         }
         let before = std::mem::take(&mut self.live);
         for (y, row) in live.rows().map(content).enumerate() {
-            let old = before.row(y).map_or(&[][..], content);
+            let mut old = before.row(y).map_or(&[][..], content);
+            if row.len() < old.len() {
+                // tmux rewraps a row as if it still had the cells erased from
+                // its end, but not when the whole row was.
+                self.move_to((0, y), bytes);
+                bytes.extend_from_slice(b"\x1b[2K");
+                old = &[];
+            }
             let end = old.len().max(row.len());
             let Some(mut start) = (0..end).find(|&x| old.get(x) != row.get(x)) else {
                 continue;
@@ -187,21 +192,14 @@ impl Output {
                 pool.serialize(&row[start..written], level, bytes);
                 self.cursor.0 = written;
             }
-            if row.len() < old.len() {
-                // Erasing in the pending-wrap position would take the last
-                // cell along; a shortened row ends before it.
-                self.move_to((row.len(), y), bytes);
-                bytes.extend_from_slice(b"\x1b[K");
-            }
         }
         for y in height..before.height() {
             self.move_to((0, y), bytes);
-            bytes.extend_from_slice(b"\x1b[K");
+            bytes.extend_from_slice(b"\x1b[2K");
         }
         // Rest below the frame, or on its last row when there is no more room.
         self.rest = (0, if full { height - 1 } else { height });
         self.move_to(self.rest, bytes);
-        self.reached = self.rest.1;
         if let Some(position) = cursor {
             self.move_to(position, bytes);
             bytes.extend_from_slice(b"\x1b[?25h");
@@ -224,9 +222,9 @@ impl Output {
         self.forget();
     }
 
-    /// Accounts for what the terminal did to an inline frame when its size
-    /// changed. Terminals rewrap rows that no longer fit, and push rows into
-    /// history or pull them back out.
+    /// Takes an inline frame off the screen after the size changed. Terminals
+    /// rewrap rows that no longer fit, and push rows into history or pull them
+    /// back out.
     pub(super) fn resize(
         &mut self,
         previous: (usize, usize),
@@ -239,60 +237,36 @@ impl Output {
         if self.live.height() == 0 {
             return;
         }
-        let narrower = columns < previous.0;
-        let shorter = rows < previous.1;
-        let growth = rows.saturating_sub(previous.1);
-        let (mut up, mut rewrapped) = (self.cursor.1, false);
-        if narrower {
-            up = 0;
-            for (y, row) in self
-                .live
-                .rows()
-                .map(content)
-                .take(self.cursor.1 + 1)
-                .enumerate()
-            {
-                let on_cursor = y == self.cursor.1;
-                let (height, cursor) = rewrap(row, columns, self.cursor.0);
-                up += if on_cursor { cursor } else { height };
-                rewrapped |= height > 1;
-            }
+        let above = self.live.rows().map(content).take(self.cursor.1 + 1);
+        let heights = above.map(|row| rewrap(row, columns, self.cursor.0));
+        let (mut up, mut rewrapped) = (0, false);
+        for (y, (height, cursor)) in heights.enumerate() {
+            up += if y == self.cursor.1 { cursor } else { height };
+            rewrapped |= height > 1;
         }
+        let growth = rows.saturating_sub(previous.1);
         let pulled = if growth > 0 { self.spilled } else { 0 };
+        let spilled = (up + 1).saturating_sub(rows);
         if rewrapped {
             // Rewrapped rows may now sit above the ones pushed out before.
             self.spilled = 0;
-        } else if shorter {
-            let spilled = (up + 1).saturating_sub(rows);
-            if spilled > 0 {
-                let pushed = self.live.rows().take(spilled).map(|row| content(row).len());
-                let width = pushed.max().unwrap_or(0);
-                self.spilled_width = if self.spilled == 0 {
-                    width
-                } else {
-                    self.spilled_width.max(width)
-                };
-                self.spilled += spilled;
-            }
+        } else if rows < previous.1 && spilled > 0 {
+            let pushed = self.live.rows().take(spilled).map(|row| content(row).len());
+            let width = pushed.max().unwrap_or(0);
+            self.spilled_width = if self.spilled == 0 {
+                width
+            } else {
+                self.spilled_width.max(width)
+            };
+            self.spilled += spilled;
         }
-        if narrower || pulled > 0 {
-            self.hide(bytes);
-            if up + pulled > 0 {
-                bytes.extend_from_slice(format!("\x1b[{}A", up + pulled).as_bytes());
-            }
-            erase_down(bytes);
-            self.forget();
-            self.spilled = self.spilled.saturating_sub(growth);
-        } else if shorter && self.declared.is_some() {
-            self.hide(bytes);
-            self.move_to((0, 0), bytes);
-            erase_down(bytes);
-            self.forget();
-        } else if shorter && self.live.height() >= rows {
-            bytes.extend_from_slice(b"\x1b[1;1H");
-            erase_down(bytes);
-            self.forget();
+        self.hide(bytes);
+        if up + pulled > 0 {
+            bytes.extend_from_slice(format!("\x1b[{}A", up + pulled).as_bytes());
         }
+        erase_down(bytes);
+        self.forget();
+        self.spilled = self.spilled.saturating_sub(growth);
     }
 
     /// Leaves the cursor below the frame.
@@ -300,7 +274,6 @@ impl Output {
         if self.live.height() > 0 {
             let mut position = Self {
                 cursor: self.cursor,
-                reached: self.reached,
                 ..Self::default()
             };
             position.move_to(self.rest, bytes);
@@ -348,23 +321,19 @@ impl Output {
     }
 
     fn move_to(&mut self, (x, y): (usize, usize), bytes: &mut Vec<u8>) {
-        let reachable = y.min(self.reached);
-        if self.cursor.1 > reachable {
-            bytes.extend_from_slice(format!("\x1b[{}A", self.cursor.1 - reachable).as_bytes());
-        } else if self.cursor.1 < reachable {
-            bytes.extend_from_slice(format!("\x1b[{}B", reachable - self.cursor.1).as_bytes());
+        if y < self.cursor.1 {
+            bytes.extend_from_slice(format!("\x1b[{}A", self.cursor.1 - y).as_bytes());
         }
-        if self.cursor.1 != reachable {
+        if y != self.cursor.1 {
             // Leaves the pending-wrap position too.
             bytes.push(b'\r');
-            self.cursor = (0, reachable);
+            self.cursor.0 = 0;
         }
-        // At the bottom of the screen only a line feed makes a new row.
-        while self.cursor.1 < y {
-            bytes.extend_from_slice(b"\r\n");
-            self.cursor = (0, self.cursor.1 + 1);
-            self.reached = self.cursor.1;
-        }
+        // The last row stops a cursor movement. A line feed scrolls there, so
+        // the distances stay true when the screen has just become shorter and
+        // the app does not know yet.
+        bytes.extend(std::iter::repeat_n(b'\n', y.saturating_sub(self.cursor.1)));
+        self.cursor.1 = y;
         if self.cursor.0 != x {
             if x == 0 {
                 bytes.push(b'\r');

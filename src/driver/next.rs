@@ -70,7 +70,7 @@ fn drive(
             match message {
                 Message::Wake => {}
                 Message::Input(bytes) => app.input(&bytes, start.elapsed()),
-                Message::Resize => app.resized(),
+                Message::Resize => app.resized(start.elapsed()),
                 Message::Signal => return End::Signal,
                 #[cfg(unix)]
                 Message::Stop(ack) => {

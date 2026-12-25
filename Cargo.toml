@@ -172,6 +172,10 @@ harness = false
 required-features = ["next"]
 
 [[test]]
+name = "next_tmux"
+required-features = ["next"]
+
+[[test]]
 name = "next_pty"
 harness = false
 required-features = ["next"]

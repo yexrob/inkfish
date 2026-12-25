@@ -42,11 +42,11 @@ impl Harness {
         self.advance(Duration::from_millis(20));
     }
 
-    /// Changes the size of the terminal and draws a frame for it.
+    /// Changes the size of the terminal and tells the app, which draws for it
+    /// as the clock moves.
     pub fn resize(&mut self, columns: u16, rows: u16) {
         self.terminal.resize(columns, rows);
-        self.app.resized();
-        self.advance(Duration::from_millis(20));
+        self.app.resized(self.now);
     }
 
     /// Moves the clock, taking every step that comes due on the way. Work
@@ -87,5 +87,35 @@ impl Harness {
         } = self;
         let _ = app.finish();
         terminal.writes()[read..].concat()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::next::{Handled, Scope, View, component};
+
+    #[test]
+    fn a_frame_that_is_due_before_the_signal_comes_is_not_drawn_for_the_old_size() {
+        fn app(cx: &mut Scope, (): &()) -> Element {
+            let (columns, _) = cx.use_screen().size();
+            let keys = cx.use_state(|| 0);
+            View::row()
+                .focus(true)
+                .on_key(move |_| {
+                    keys.set(keys.get() + 1);
+                    Handled::Yes
+                })
+                .child(format!("{} at {columns}", keys.get()))
+                .into()
+        }
+        let mut harness = Harness::new(40, 10, Options::default(), component(app, ()));
+        assert_eq!(harness.rows(), ["0 at 40"]);
+        harness.take_output();
+        harness.terminal.resize(20, 10);
+        harness.input("x");
+        assert_eq!(harness.take_output(), "");
+        harness.advance(Duration::from_millis(350));
+        assert_eq!(harness.rows(), ["1 at 20"]);
     }
 }

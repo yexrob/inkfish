@@ -55,6 +55,8 @@ impl Terminal {
         self.parser.screen_mut().set_size(rows, columns);
         self.size = (columns, rows);
         self.harness.resize(columns, rows);
+        // Inline, the app waits for the size to hold still.
+        self.harness.advance(Duration::from_millis(350));
         self.sync();
     }
 

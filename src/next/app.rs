@@ -88,6 +88,8 @@ pub(crate) struct App {
     escape_at: Option<Duration>,
     press: Option<Press>,
     framed_at: Option<Duration>,
+    /// When the size changed, until a frame has been drawn for it.
+    resized_at: Option<Duration>,
     /// The terminal belongs to something else.
     suspended: bool,
     failure: Option<std::io::Error>,
@@ -118,6 +120,7 @@ impl App {
             escape_at: None,
             press: None,
             framed_at: None,
+            resized_at: None,
             suspended: false,
             failure: None,
             options,
@@ -356,11 +359,31 @@ impl App {
     // Steps
 
     /// Checks the terminal's size after it may have changed.
-    pub(crate) fn resized(&mut self) {
-        let size = known_size(&*self.terminal);
-        if self.store.screen.set_size(size) {
+    pub(crate) fn resized(&mut self, now: Duration) {
+        if self.read_size() {
+            self.resized_at = Some(now);
+        }
+    }
+
+    fn read_size(&mut self) -> bool {
+        let changed = self.store.screen.set_size(known_size(&*self.terminal));
+        if changed {
             self.store.screen_changed();
         }
+        changed
+    }
+
+    /// When the next frame may be drawn, if there is anything to draw.
+    fn frame_due(&self, now: Duration) -> Option<Duration> {
+        if self.suspended || !self.store.has_work() {
+            return None;
+        }
+        let interval = Duration::from_secs(1) / self.options.max_fps.max(1);
+        let due = self.framed_at.map_or(now, |last| last + interval);
+        Some(match self.resized_at {
+            Some(at) if self.mode == Mode::Inline => due.max(at + SIZE_SETTLES),
+            _ => due,
+        })
     }
 
     pub(crate) fn step(&mut self, now: Duration) -> Next {
@@ -377,16 +400,19 @@ impl App {
         }
         self.scroll_at_edge(now);
         self.each_list(|list, tree, _| list.search_step(tree));
-        let interval = Duration::from_secs(1) / self.options.max_fps.max(1);
-        let due = self.framed_at.map_or(now, |last| last + interval);
-        if self.store.has_work() && !self.suspended && due <= now {
+        let is_due = |app: &Self| app.frame_due(now).is_some_and(|due| due <= now);
+        if is_due(self) {
+            // The signal may still be on its way, and a frame for the old size
+            // would land on rows the terminal has moved.
+            self.resized(now);
+        }
+        if is_due(self) {
             self.framed_at = Some(now);
             self.frame();
             // Items mounted by the frame run their effects now.
             self.tree.commit();
         }
-        let frame = (self.store.has_work() && !self.suspended)
-            .then(|| self.framed_at.map_or(now, |last| last + interval));
+        let frame = self.frame_due(now);
         let mut work = self.store.queue.has_pending();
         self.each_list(|list, _, _| work |= list.is_searching());
         [
@@ -405,10 +431,10 @@ impl App {
 
     fn frame(&mut self) {
         let mut bytes = Vec::new();
+        self.fit(&mut bytes);
         if self.pool.trim() {
             self.output.clear(&mut bytes);
         }
-        self.fit(&mut bytes);
         self.switch(self.store.screen.mode(), &mut bytes);
         match self.mode {
             Mode::Inline => self.frame_inline(false, &mut bytes),
@@ -506,7 +532,8 @@ impl App {
     fn fit(&mut self, bytes: &mut Vec<u8>) {
         let size = self.store.screen.size();
         let previous = std::mem::replace(&mut self.drawn_size, size);
-        if previous == size {
+        // A size that changed and changed back may have moved rows too.
+        if self.resized_at.take().is_none() && previous == size {
             return;
         }
         match self.mode {
@@ -583,6 +610,8 @@ impl App {
             return;
         }
         let mut bytes = Vec::new();
+        self.read_size();
+        self.fit(&mut bytes);
         self.output.clear(&mut bytes);
         self.restore(&mut bytes);
         self.terminal.write(&bytes, &[]);
@@ -604,7 +633,8 @@ impl App {
         self.suspended = false;
         self.write(bytes);
         self.store.mark_stale();
-        self.resized();
+        self.read_size();
+        self.resized_at = None;
         self.drawn_size = self.store.screen.size();
         self.inline_size = self.drawn_size;
     }
@@ -617,6 +647,7 @@ impl App {
             let mut bytes = Vec::new();
             if self.options.mode == Mode::Inline {
                 self.store.screen.set_mode(Mode::Inline);
+                self.read_size();
                 self.fit(&mut bytes);
                 self.switch(Mode::Inline, &mut bytes);
                 self.frame_inline(true, &mut bytes);
@@ -640,6 +671,14 @@ impl App {
         self.output.text(&self.pool)
     }
 }
+
+/// How long the size has to hold still before an inline frame is drawn for it.
+///
+/// tmux keeps the bottom of the screen in place when it rewraps, so every
+/// narrower frame moves up, and from the top of the screen into history, where
+/// it cannot be erased. A dragged border draws once this way, not at each step.
+/// tmux also tells about a size up to 250 ms after it changed the screen.
+const SIZE_SETTLES: Duration = Duration::from_millis(300);
 
 /// Alternate screen, mouse buttons with drags, coordinates in decimal.
 const ENTER: &[u8] = b"\x1b[?1049h\x1b[2J\x1b[H\x1b[?1002h\x1b[?1006h";
