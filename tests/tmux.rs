@@ -173,8 +173,10 @@ impl Session {
     }
 }
 
+type Handles = Rc<Cell<Option<(Feed<String>, Screen)>>>;
+
 #[derive(Clone)]
-struct Chat(usize, Rc<Cell<Option<(Feed<String>, Screen)>>>);
+struct Chat(usize, Handles);
 
 impl PartialEq for Chat {
     fn eq(&self, other: &Self) -> bool {
