@@ -27,18 +27,18 @@ enum Marks {
 #[derive(Debug)]
 struct Change {
     kind: Kind,
-    /// Its number in the new file.
-    number: Option<usize>,
+    /// The numbers it has, or the next line has, in the old and the new file.
+    old: usize,
+    new: usize,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Kind {
     Kept,
     Added,
     Removed,
-    /// Lines were left out before this one, which says where it is. With the
-    /// ranges of the hunk it begins.
-    Skipped(Box<str>),
+    /// Lines were left out before this one, which says where it is.
+    Skipped,
     /// `\ No newline at end of file`.
     Remark,
 }
@@ -75,14 +75,11 @@ impl Gutter {
                 let Some(change) = changes.get(line) else {
                     return Default::default();
                 };
-                let number = change.number.map(|number| number.to_string());
-                let number = number.as_deref().unwrap_or_default();
                 let mark = match change.kind {
-                    Kind::Skipped(_) => format!("{:>digits$}", '⋮'),
-                    Kind::Kept => format!("{number:>digits$}"),
-                    Kind::Added | Kind::Removed => {
-                        format!("{number:>digits$} {}", change.kind.sign())
-                    }
+                    Kind::Skipped => format!("{:>digits$}", '⋮'),
+                    Kind::Kept => format!("{:>digits$}", change.new),
+                    Kind::Added => format!("{:>digits$} +", change.new),
+                    Kind::Removed => format!("{:>digits$} -", ""),
                     Kind::Remark => String::new(),
                 };
                 let style = match change.kind {
@@ -103,46 +100,68 @@ impl Gutter {
             return Cow::Borrowed(selected);
         };
         let first = content[..range.start].matches('\n').count();
-        let lines = || changes[first..].iter().zip(selected.split_inclusive('\n'));
-        let has = |kind: Kind| lines().any(|(change, _)| change.kind == kind);
-        let is_code = lines()
-            .all(|(change, _)| matches!(change.kind, Kind::Kept | Kind::Added | Kind::Removed));
+        let lines = changes[first..].iter().zip(selected.split_inclusive('\n'));
+        let lines: Vec<_> = lines.collect();
+        let has = |kind: Kind| lines.iter().any(|(change, _)| change.kind == kind);
+        let is_code = !has(Kind::Skipped) && !has(Kind::Remark);
         let versions_mix = has(Kind::Removed) && (has(Kind::Kept) || has(Kind::Added));
-        if is_code && !versions_mix {
+        if lines.len() <= 1 || is_code && !versions_mix {
             return Cow::Borrowed(selected);
         }
         let mut diff = String::new();
-        for (change, line) in lines() {
-            match &change.kind {
-                Kind::Skipped(ranges) => {
-                    diff.push_str(ranges);
-                    diff.push_str(if line.trim_end().is_empty() { "" } else { " " });
-                }
-                kind => diff.push_str(kind.sign()),
+        for hunk in lines.chunk_by(|_, (next, _)| next.kind != Kind::Skipped) {
+            let (heading, hunk) = match hunk {
+                [(first, heading), hunk @ ..] if first.kind == Kind::Skipped => (*heading, hunk),
+                _ => ("\n", hunk),
+            };
+            // Where a hunk is means nothing without its lines.
+            let Some((first, _)) = hunk.first() else {
+                continue;
+            };
+            let count = |other: Kind| {
+                let is_there = |kind| kind == Kind::Kept || kind == other;
+                hunk.iter().filter(|(line, _)| is_there(line.kind)).count()
+            };
+            let (old, new) = (count(Kind::Removed), count(Kind::Added));
+            // Without lines, a range names the one before it.
+            let start = |next: usize, count| next - usize::from(count == 0 && next > 0);
+            diff.push_str(&format!(
+                "@@ -{},{old} +{},{new} @@",
+                start(first.old, old),
+                start(first.new, new),
+            ));
+            diff.push_str(if heading.trim_end().is_empty() {
+                ""
+            } else {
+                " "
+            });
+            diff.push_str(heading);
+            for (change, line) in hunk {
+                diff.push_str(change.kind.sign());
+                diff.push_str(line);
             }
-            diff.push_str(line);
         }
         Cow::Owned(diff)
     }
 }
 
 impl Kind {
-    fn style(&self) -> Style {
+    fn style(self) -> Style {
         match self {
             Self::Kept => Style::new(),
             Self::Added => Style::new().fg(Color::Green),
             Self::Removed => Style::new().fg(Color::Red),
-            Self::Skipped(_) | Self::Remark => Style::new().dim(),
+            Self::Skipped | Self::Remark => Style::new().dim(),
         }
     }
 
     /// What a diff has before the line.
-    fn sign(&self) -> &'static str {
+    fn sign(self) -> &'static str {
         match self {
             Self::Kept => " ",
             Self::Added => "+",
             Self::Removed => "-",
-            Self::Skipped(_) | Self::Remark => "",
+            Self::Skipped | Self::Remark => "",
         }
     }
 }
@@ -192,26 +211,47 @@ impl Side {
     fn read(range: &str, sign: char) -> Option<Self> {
         let range = range.strip_prefix(sign)?;
         let (next, left) = range.split_once(',').unwrap_or((range, "1"));
+        let (next, left): (usize, usize) = (next.parse().ok()?, left.parse().ok()?);
         Some(Self {
-            next: next.parse().ok()?,
-            left: left.parse().ok()?,
+            // Without lines, a range names the one before it.
+            next: next.checked_add(usize::from(left == 0))?,
+            left,
         })
     }
 
-    fn step(&mut self) -> Option<usize> {
+    fn step(&mut self) -> Option<()> {
         self.left = self.left.checked_sub(1)?;
-        let number = self.next;
         self.next = self.next.checked_add(1)?;
-        Some(number)
+        Some(())
     }
 }
 
 struct Hunk<'a> {
     old: Side,
     new: Side,
-    /// All that comes before the heading.
-    ranges: &'a str,
     heading: &'a str,
+}
+
+impl Hunk<'_> {
+    /// The next line, if it is of this kind.
+    fn next(&self, kind: Kind) -> Change {
+        Change {
+            kind,
+            old: self.old.next,
+            new: self.new.next,
+        }
+    }
+
+    /// Goes past a line, unless there are more than the ranges say.
+    fn step(&mut self, kind: Kind) -> Option<()> {
+        if matches!(kind, Kind::Kept | Kind::Removed) {
+            self.old.step()?;
+        }
+        if matches!(kind, Kind::Kept | Kind::Added) {
+            self.new.step()?;
+        }
+        Some(())
+    }
 }
 
 /// Reads `@@ -1,2 +1,3 @@ heading`.
@@ -221,7 +261,6 @@ fn hunk(line: &str) -> Option<Hunk<'_>> {
     Some(Hunk {
         old: Side::read(old, '-')?,
         new: Side::read(new, '+')?,
-        ranges: &line[..line.len() - heading.len()],
         heading: heading.trim_start(),
     })
 }
@@ -238,50 +277,36 @@ impl Patch {
                 line: index + 1,
                 reason,
             };
-            let Some(Hunk { old, new, .. }) = open
+            let Some(hunk) = open
                 .as_mut()
                 .filter(|hunk| hunk.old.left > 0 || hunk.new.left > 0)
             else {
                 if let Some(hunk) = hunk(line) {
                     // The numbers tell where the first one is.
                     if !(hunks.is_empty() && hunk.heading.is_empty()) {
-                        let change = Change {
-                            kind: Kind::Skipped(hunk.ranges.into()),
-                            number: None,
-                        };
-                        lines.push((change, hunk.heading));
+                        lines.push((hunk.next(Kind::Skipped), hunk.heading));
                     }
                     hunks.push(lines.len().saturating_sub(1));
                     open = Some(hunk);
-                } else if open.is_some() && line.starts_with('\\') {
-                    lines.push((
-                        Change {
-                            kind: Kind::Remark,
-                            number: None,
-                        },
-                        line,
-                    ));
-                } else if open.is_some() && !line.trim().is_empty() {
-                    return Err(error("not expected after the last hunk"));
+                } else if let Some(hunk) = &open {
+                    if line.starts_with('\\') {
+                        lines.push((hunk.next(Kind::Remark), line));
+                    } else if !line.trim().is_empty() {
+                        return Err(error("not expected after the last hunk"));
+                    }
                 }
                 continue;
             };
-            let too_many = || error("more lines than the hunk says it has");
-            let text = line.get(1..).unwrap_or_default();
-            let (kind, number, text) = match line.chars().next().unwrap_or(' ') {
-                ' ' => {
-                    old.step().ok_or_else(too_many)?;
-                    (Kind::Kept, Some(new.step().ok_or_else(too_many)?), text)
-                }
-                '-' => {
-                    old.step().ok_or_else(too_many)?;
-                    (Kind::Removed, None, text)
-                }
-                '+' => (Kind::Added, Some(new.step().ok_or_else(too_many)?), text),
-                '\\' => (Kind::Remark, None, line),
+            let (kind, text) = match line.chars().next().unwrap_or(' ') {
+                ' ' => (Kind::Kept, line.get(1..).unwrap_or_default()),
+                '-' => (Kind::Removed, &line[1..]),
+                '+' => (Kind::Added, &line[1..]),
+                '\\' => (Kind::Remark, line),
                 _ => return Err(error("expected a line that begins with a space, + or -")),
             };
-            lines.push((Change { kind, number }, text));
+            lines.push((hunk.next(kind), text));
+            hunk.step(kind)
+                .ok_or_else(|| error("more lines than the hunk says it has"))?;
         }
         let end = |reason| PatchError {
             line: source.lines().count() + 1,
@@ -291,7 +316,10 @@ impl Patch {
         if (last.old.left, last.new.left) != (0, 0) {
             return Err(end("ends before the hunk does"));
         }
-        let highest = lines.iter().filter_map(|(change, _)| change.number).max();
+        let numbered = lines
+            .iter()
+            .filter(|(change, _)| matches!(change.kind, Kind::Kept | Kind::Added));
+        let highest = numbered.map(|(change, _)| change.new).max();
         let mut text = Spans::new();
         let mut starts = Vec::with_capacity(lines.len());
         for (index, (change, line)) in lines.iter().enumerate() {
@@ -409,14 +437,16 @@ diff --git a/x.rs b/x.rs
         };
         assert_eq!(copied("wo", "wo"), "wo");
         assert_eq!(copied("2", "three"), "2\n--- not a header\nthree");
-        assert_eq!(copied("one", "2"), " one\n-two\n+2");
+        // Enough of a hunk to be applied.
+        assert_eq!(copied("one", "2"), "@@ -1,2 +1,2 @@\n one\n-two\n+2");
+        assert_eq!(copied("two", "2\n"), "@@ -2,1 +2,1 @@\n-two\n+2\n");
         assert_eq!(
             copied("three", "ninety-nine\n"),
-            " three\n@@ -98,2 +99,2 @@ fn last() {\n ninety-nine\n"
+            "@@ -3,1 +4,1 @@\n three\n@@ -98,1 +99,1 @@ fn last() {\n ninety-nine\n"
         );
-        assert_eq!(
-            copied("No newline", "hundred"),
-            "No newline at end of file\n+hundred"
-        );
+        assert_eq!(copied("fn last", "() {"), "fn last() {");
+        let lines = PATCH.split_inclusive('\n').skip(3).collect::<String>();
+        let whole = patch.gutter.copied(content, 0..content.len());
+        assert_eq!(format!("{whole}\n"), lines);
     }
 }

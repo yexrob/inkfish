@@ -137,7 +137,7 @@ fn what_is_copied_from_a_patch_is_code_or_shows_that_it_is_a_patch() {
     };
     assert_eq!(copied("2", "three"), "2\nthree");
     assert_eq!(copied("two", "two"), "two");
-    assert_eq!(copied("one", "2"), " one\n-two\n+2");
+    assert_eq!(copied("one", "2"), "@@ -1,2 +1,2 @@\n one\n-two\n+2");
 }
 
 const UP: &str = "\x1b[A";

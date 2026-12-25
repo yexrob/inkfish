@@ -378,9 +378,11 @@ fn tables_are_copied_with_tabs() {
             for row in text.lines() {
                 let cells = row.split_whitespace();
                 rows.push(View::row().gap(2).children(cells).into());
-                if row.starts_with("Name") {
-                    rows.push(Text::new("──────────").selectable(false).into());
-                }
+                // Neither kind of line is a blank row.
+                rows.push(match row.starts_with("Name") {
+                    true => View::row().rule('─', Style::new()).into(),
+                    false => Text::new("──────────").selectable(false).into(),
+                });
             }
             let mark = Text::new("- ").selectable(false);
             let bold = View::row().gap(1).child("two").child("words");
@@ -403,8 +405,8 @@ fn tables_are_copied_with_tabs() {
     let mut terminal = Terminal::new(20, 10, Mode::Fullscreen, root);
     assert_eq!(terminal.row(0), "Name  Size");
     terminal.mouse(0, 0, 0, true);
-    terminal.mouse(32, 19, 6, true);
-    terminal.mouse(0, 19, 6, false);
+    terminal.mouse(32, 19, 8, true);
+    terminal.mouse(0, 19, 8, false);
     assert_eq!(
         copied.0.borrow()[0],
         "Name\tSize\nfoo\t12\ntwo words\n\nafter\ntwo words"

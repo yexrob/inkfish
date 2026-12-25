@@ -78,7 +78,7 @@ pub(crate) struct TextBox {
 #[derive(Default)]
 pub(crate) struct TextBoxes {
     pub(crate) texts: Vec<TextBox>,
-    /// The rows of each text that is not selectable.
+    /// The rows of each rule and each text that is not selectable.
     pub(crate) decor: Vec<Range<i32>>,
 }
 
@@ -675,6 +675,9 @@ impl Tree {
             } else {
                 (x, y)
             };
+            if self.look(child).is_some_and(|look| look.rule.is_some()) {
+                boxes.decor.push(origin.1..origin.1 + 1);
+            }
             if let Kind::Text(text) = &mut self.node_mut(child).kind {
                 text.ordinal = None;
                 let is_selectable = text.text.is_selectable();
