@@ -80,8 +80,8 @@ struct Desk {
     searching: State<bool>,
     /// The command to run, of those the draft may mean.
     command: State<Option<Command>>,
-    /// Esc has put the commands away, until the draft changes.
-    is_plain: State<bool>,
+    /// The draft that is no command, as Esc said, whatever it looks like.
+    plain: State<String>,
     /// The answer to the assistant's question.
     answer: State<Option<Answer>>,
     /// The app ends; only the conversation stays on the screen.
@@ -96,7 +96,7 @@ pub fn composer(cx: &mut Scope, &Composer { chat }: &Composer) -> Element {
         query: cx.use_state(Draft::default),
         searching: cx.use_state(|| false),
         command: cx.use_state(|| None),
-        is_plain: cx.use_state(|| false),
+        plain: cx.use_state(String::new),
         answer: cx.use_state(|| None),
         closing: cx.use_state(|| false),
     };
@@ -128,17 +128,20 @@ pub fn composer(cx: &mut Scope, &Composer { chat }: &Composer) -> Element {
         .rigid()
         .on_key(move |key| desk.key(key, &sender))
         .child(prompt)
-        .child(status(&activity, chat.screen.mode(), desk.news(&info)))
+        .child(status(
+            &activity,
+            chat.screen.mode(),
+            chat.notice.get(),
+            desk.place(&info),
+        ))
         .into()
 }
 
 impl Desk {
     fn message_box(self, app: AppHandle) -> View {
-        let commands = if self.is_plain.get() {
-            Vec::new()
-        } else {
-            self.draft.with(|draft| matching(draft.text()))
-        };
+        let is_command = self.is_command();
+        let commands = self.draft.with(|draft| matching(draft.text().trim_end()));
+        let commands = if is_command { commands } else { Vec::new() };
         let is_open = !commands.is_empty();
         let choices = commands
             .iter()
@@ -154,8 +157,9 @@ impl Desk {
             if menu_keys(key) == Handled::Yes {
                 return Handled::Yes;
             }
-            if is_open && key.is("esc") {
-                self.is_plain.set(true);
+            if is_command && key.is("esc") {
+                self.plain
+                    .set(self.draft.with(|draft| draft.text().to_owned()));
                 return Handled::Yes;
             }
             if is_open && key.is("tab") {
@@ -169,12 +173,21 @@ impl Desk {
             }
             // Another draft has another best match.
             self.command.set(None);
-            self.is_plain.set(false);
             Handled::No
         };
         View::column()
             .children(is_open.then(|| View::column().padding_x(2).child(menu)))
             .child(self.draft_box(|input| input.before_key(before_key)))
+    }
+
+    /// Whether the draft looks like a command, and not like a path or a
+    /// sentence.
+    fn is_command(self) -> bool {
+        self.draft.with(|draft| {
+            let name = draft.text().trim_end().strip_prefix('/');
+            name.is_some_and(|name| name.chars().all(|c| c.is_ascii_lowercase()))
+                && self.plain.with(|plain| plain != draft.text())
+        })
     }
 
     fn draft_box(self, with: impl FnOnce(Input) -> Input) -> View {
@@ -301,8 +314,8 @@ impl Desk {
         if text.is_empty() {
             return;
         }
-        if is_command(&text) && !self.is_plain.get() {
-            chat.notice.set("no such command, esc and enter to send it");
+        if self.is_command() {
+            chat.notice.set("no such command (esc keeps it as text)");
             return;
         }
         if chat.assistant.is_busy() {
@@ -310,7 +323,6 @@ impl Desk {
             return;
         }
         self.draft.update(|draft| draft.set_text(""));
-        self.is_plain.set(false);
         self.past.update(|past| past.push(text.clone()));
         chat.feed.push_sealed(Entry::User(text));
         chat.list.to_end();
@@ -372,12 +384,10 @@ impl Desk {
         });
     }
 
-    /// What there is to say about the conversation as it is shown.
-    fn news(self, info: &ListInfo) -> &'static str {
-        let notice = self.chat.notice.get();
+    /// What there is to say about the part of the conversation that shows.
+    fn place(self, info: &ListInfo) -> &'static str {
         let is_fullscreen = self.chat.screen.mode() == Mode::Fullscreen;
         match info.selection {
-            _ if !notice.is_empty() => notice,
             SelectionStage::Collecting => "collecting",
             SelectionStage::None if is_fullscreen && !info.at_end => "ctrl+end for the latest",
             _ => "",
@@ -389,14 +399,8 @@ impl Desk {
 fn matching(draft: &str) -> Vec<(&'static str, &'static str, Command)> {
     COMMANDS
         .into_iter()
-        .filter(|(name, ..)| !draft.is_empty() && name.starts_with(draft))
+        .filter(|(name, ..)| name.starts_with(draft))
         .collect()
-}
-
-/// Whether `text` looks like a command, and not like a path or a sentence.
-fn is_command(text: &str) -> bool {
-    let name = text.strip_prefix('/');
-    name.is_some_and(|name| name.chars().all(|c| c.is_ascii_lowercase()))
 }
 
 fn navigate(key: &KeyPress, list: ListHandle) -> bool {
@@ -444,7 +448,7 @@ enum Activity {
     Searching,
 }
 
-fn status(activity: &Activity, mode: Mode, news: &'static str) -> View {
+fn status(activity: &Activity, mode: Mode, notice: &'static str, place: &'static str) -> View {
     let other = match mode {
         Mode::Fullscreen => "ctrl+o inline",
         Mode::Inline => "ctrl+o fullscreen",
@@ -498,7 +502,12 @@ fn status(activity: &Activity, mode: Mode, news: &'static str) -> View {
                 .rigid()
                 .gap(2)
                 .child(state)
-                .child(Text::new(news).dim()),
+                .child(Text::new(if notice.is_empty() { place } else { notice }).dim()),
         )
-        .child(Text::new(hints).dim().wrap(Wrap::Truncate))
+        // What has just happened matters more, for as long as it is there.
+        .children(
+            notice
+                .is_empty()
+                .then(|| Text::new(hints).dim().wrap(Wrap::Truncate)),
+        )
 }

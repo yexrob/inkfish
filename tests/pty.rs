@@ -234,6 +234,15 @@ fn check_conversation(terminal: &mut Terminal) -> Result {
     terminal.send("\x1b")?;
     terminal.see_text("Stopped")?;
     terminal.see_text("● ready")?;
+    // What looks like a command goes out only when told that it is none.
+    terminal.send("\x15/what\r")?;
+    terminal.see_text("no such command")?;
+    terminal.send("\x1b")?;
+    terminal.see_text("ctrl+c clear")?;
+    terminal.send("\r")?;
+    terminal.see_text("▌ /what")?;
+    terminal.send("\x1b")?;
+    terminal.see_text("● ready")?;
     // What was not sent gives way to a command.
     terminal.send("\x15/q")?;
     terminal.see_text("leave the chat")?;
