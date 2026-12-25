@@ -212,6 +212,8 @@ fn check_conversation(terminal: &mut Terminal) -> Result {
     // Later turns get the short answer, but the first one runs a command.
     terminal.send("What broke?\r")?;
     terminal.see_text("Run this command?")?;
+    // Keys that come at once are for the draft.
+    std::thread::sleep(Duration::from_millis(500));
     terminal.send("1")?;
     terminal.see_text("$ cargo test")?;
     terminal.send("\x0f")?;
