@@ -40,7 +40,7 @@ pub fn chat(cx: &mut Scope, history: &usize) -> Element {
         .into()
 }
 
-fn entry(entry: &Entry) -> Element {
+pub fn entry(entry: &Entry) -> Element {
     match entry {
         Entry::User(text) => View::column()
             .bar('▌', Style::new().fg(Color::Cyan))

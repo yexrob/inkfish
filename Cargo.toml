@@ -47,6 +47,9 @@ portable-pty = "0.9"
 vt100 = "0.16"
 pulldown-cmark = { version = "0.13", default-features = false }
 
+[target.'cfg(unix)'.dev-dependencies]
+rustix = { version = "1", features = ["time"] }
+
 [[example]]
 name = "alternate-screen"
 required-features = ["macros"]
@@ -162,6 +165,11 @@ harness = false
 [[test]]
 name = "examples"
 required-features = ["macros"]
+
+[[bench]]
+name = "next_frames"
+harness = false
+required-features = ["next"]
 
 [[test]]
 name = "next_pty"
