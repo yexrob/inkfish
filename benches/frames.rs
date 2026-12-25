@@ -53,12 +53,17 @@ fn root(cx: &mut Scope, out: &Out) -> Element {
 
 /// Entries with at least [`LINES`] lines in all.
 fn conversation() -> Vec<Entry> {
+    let line_count = |entry: &Entry| match entry {
+        Entry::User(text) => text.lines().count(),
+        Entry::Answer(answer) => answer.source().lines().count(),
+        _ => 0,
+    };
     let mut entries = Vec::new();
     let mut lines = 0;
     while lines < LINES {
-        entries.extend(script::history(1));
-        let answers = script::ANSWERS.map(|answer| answer.lines().count());
-        lines += 1 + answers.iter().sum::<usize>();
+        let earlier = script::history(8);
+        lines += earlier.iter().map(line_count).sum::<usize>();
+        entries.extend(earlier);
         let output: Vec<String> = (0..30)
             .map(|n| format!("test case_{n:02} ... ok"))
             .collect();

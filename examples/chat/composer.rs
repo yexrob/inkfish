@@ -587,7 +587,7 @@ fn status(activity: &Activity, mode: Mode, notice: &'static str, place: &'static
         ),
         Activity::Searching => (
             dot(&waiting),
-            "searching",
+            "search",
             waiting,
             "↑ older  ↓ newer  esc close".to_owned(),
         ),

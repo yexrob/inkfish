@@ -17,68 +17,76 @@ pub enum Event {
 }
 
 const PLAN: &str = "\
-The failure comes from `resize`: it keeps the *old* column count for rows that \
-were already wrapped. Two things are wrong there.
+The upload never gives up because of `send`: it starts a *new* count whenever \
+the error changes. Two more things are wrong there.
 
-1. `reflow` counts a wide character as one column, so a row of 汉字 is judged \
-   to fit when it does not.
-2. The cursor row is taken **before** the rows above it are counted again.
+1. `sleep` doubles its pause without a limit, so the tenth one lasts over \
+   **four minutes**.
+2. A busy server says how long to wait, and nobody reads it.
 
 I'll run the tests first to have a baseline.
 ";
 
 const EDIT: &str = "\
-@@ -1,3 +1,4 @@
- use std::ops::Range;
+@@ -1,3 +1,6 @@
+ use std::time::Duration;
+ use crate::upload::{Answer, Upload};
  
-+use unicode_segmentation::UnicodeSegmentation;
- use crate::width::text_width;
-@@ -41,3 +42,13 @@
- fn rows(line: &str, columns: usize) -> usize {
--    line.chars().count().div_ceil(columns).max(1)
-+    let mut rows = 1;
-+    let mut x = 0;
-+    for grapheme in line.graphemes(true) {
-+        let width = text_width(grapheme);
-+        if x + width > columns {
-+            rows += 1;
-+            x = 0;
++const RETRIES: u32 = 8;
++const LONGEST: Duration = Duration::from_secs(30);
++
+@@ -12,10 +15,13 @@
+ fn send(upload: &mut Upload) -> Answer {
+     let mut attempt = 0;
+     loop {
+-        if let Ok(answer) = upload.send() {
+-            return answer;
+-        }
+-        std::thread::sleep(Duration::from_millis(500 << attempt));
+-        attempt = if upload.has_new_error() { 0 } else { attempt + 1 };
++        match upload.send() {
++            Answer::Busy { wait } if attempt < RETRIES => {
++                let pause = Duration::from_millis(500 << attempt);
++                std::thread::sleep(wait.unwrap_or(pause).min(LONGEST));
++                attempt += 1;
++            }
++            answer => return answer,
 +        }
-+        x += width;
-+    }
-+    rows
+     }
  }
 ";
 
 const FIX: &str = "\
 ## What changed
 
-The width now comes from the grapheme, not from the character count. Two \
-cases that used to fail:
+An upload now gives up after eight retries, and no pause is longer than half a \
+minute. This used to run forever:
 
 ```rust
 #[test]
-fn wide_characters_wrap() {
-    assert_eq!(rows(\"你好世界\", 6), 2); // was 1
-    assert_eq!(rows(\"👩‍💻 at work\", 10), 1); // was 2
+fn gives_up() {
+    let mut upload = Upload::to(busy_server());
+    assert!(matches!(send(&mut upload), Answer::Busy { .. }));
+    assert_eq!(upload.attempts(), 9); // the first and eight more
 }
 ```
 
-| Case | Before | After |
+| Pause | Before | After |
 |---|---|---|
-| `你好世界` in 6 columns | 1 row | 2 rows |
-| `hello` in 6 columns | 1 row | 1 row |
-| empty line | 1 row | 1 row |
+| 1st | 0.5 s | 0.5 s |
+| 8th | 64 s | 30 s |
+| with `Retry-After: 5` | ignored | 5 s |
 
-> A wide character that does not fit in the last column moves down whole, so \
-the column stays blank.
+> A server that says how long to wait is believed, up to the same limit.
 
-- [x] Wide characters wrap where the terminal wraps them
-- [x] The cursor row is counted after the rows above it
-- [ ] Tabs still count as one column
+- [x] The count only goes up
+- [x] The pause has a limit
+- [ ] An upload still starts over from its first byte
 
-The rules are in [UAX #11](https://www.unicode.org/reports/tr11/). 中文与 English \
-混排时，断点优先落在空格上；没有空格的长句在字与字之间断开，标点不会出现在行首。
+The header is described in \
+[RFC 9110](https://www.rfc-editor.org/rfc/rfc9110#field.retry-after). For the \
+notes in 中文：上传最多重试 8 次，两次之间最多等 30 秒；服务器返回 Retry-After \
+时以它为准，不再自己计算。
 ";
 
 const SHORT: &str = "\
@@ -88,10 +96,57 @@ written: a line that wraps on the screen is **one** line on the clipboard.
 Try `ctrl+o` in the middle of an answer to move it to the other screen.
 ";
 
-/// Everything there is to say.
-pub const ANSWERS: [&str; 3] = [PLAN, FIX, SHORT];
+/// What was asked and answered before.
+const EARLIER: [(&str, &str); 4] = [
+    (
+        "where is the cache?",
+        "\
+In `~/.cache/app`, unless `APP_CACHE` says otherwise. Every entry is a file \
+named after its key:
+
+```rust
+let path = cache_dir()?.join(format!(\"{:016x}\", hash(key)));
+```
+
+Nothing cleans it up yet.
+",
+    ),
+    (
+        "which tests are slow?",
+        "\
+Three of them take most of the time:
+
+| Test | Seconds |
+|---|---|
+| `sync::resumes` | 4.1 |
+| `sync::conflict` | 2.7 |
+| `index::rebuild` | 1.9 |
+
+The first two wait for a **real** clock.
+",
+    ),
+    (
+        "日志为什么会重复？",
+        "\
+因为有两个订阅者都写到 stderr：`main` 里装了一个，测试的辅助函数又装了一个。\
+去掉后一个就好，*不用*改日志级别。
+",
+    ),
+    (
+        "can we share the config?",
+        "\
+Yes, without the token:
+
+1. Put the shared part in `app.toml` and commit it.
+2. Leave the token in the environment, which wins over the file.
+
+> Files from before the change are still read.
+",
+    ),
+];
 
 const TESTS: &str = "cargo test --workspace";
+const TEST_COUNT: usize = 240;
 
 /// What happens in a turn, each step after a pause in milliseconds.
 pub fn answer(turn: usize) -> Vec<(u64, Event)> {
@@ -101,16 +156,16 @@ pub fn answer(turn: usize) -> Vec<(u64, Event)> {
     let mut events = say(PLAN);
     events.push((300, Event::Ask(TESTS.into())));
     events.push((100, Event::Run(TESTS.into())));
-    let names = ["wraps_words", "keeps_marks", "cuts_wide_text", "resize"];
-    events.extend((0..60).map(|n| {
+    let names = ["resumes", "gives_up", "keeps_order", "reads_header"];
+    events.extend((0..TEST_COUNT).map(|n| {
         let name = names[n % names.len()];
-        let row = format!("test layout::case_{n:02}_{name} ... ok");
-        (15, Event::Output(row))
+        let row = format!("test upload::case_{n:03}_{name} ... ok");
+        (12, Event::Output(row))
     }));
-    let result = "\ntest result: ok. 60 passed; 0 failed";
-    events.push((200, Event::Output(result.into())));
+    let result = format!("\ntest result: ok. {TEST_COUNT} passed; 0 failed");
+    events.push((200, Event::Output(result)));
     let edit = Event::Edit {
-        file: "src/reflow.rs",
+        file: "src/retry.rs",
         patch: EDIT,
     };
     events.push((600, edit));
@@ -127,15 +182,12 @@ fn say(text: &str) -> Vec<(u64, Event)> {
         .collect()
 }
 
-/// An earlier conversation of at least `entries` entries.
+/// An earlier conversation of `entries` entries.
 pub fn history(entries: usize) -> Vec<Entry> {
-    let mut history = Vec::new();
-    for turn in 0.. {
-        if history.len() >= entries {
-            break;
-        }
-        history.push(Entry::User(format!("Question {}", turn + 1)));
-        history.extend(ANSWERS.map(|text| Entry::Answer(text.into())));
-    }
-    history
+    let turns = EARLIER.iter().cycle().zip(1..);
+    let turn = |((question, answer), n): (&(&str, &str), usize)| {
+        let question = format!("Question {n}: {question}");
+        [Entry::User(question), Entry::Answer((*answer).into())]
+    };
+    turns.flat_map(turn).take(entries).collect()
 }

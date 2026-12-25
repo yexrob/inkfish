@@ -248,7 +248,7 @@ fn check_conversation(terminal: &mut Terminal) -> Result {
         .parser
         .screen_mut()
         .set_size(ROWS + 4, COLUMNS - 20);
-    terminal.see_text("test layout::case_30")?;
+    terminal.see_text("test upload::case_030")?;
     terminal.send("\x0f")?;
     terminal.see("the main screen", |screen| !screen.alternate_screen())?;
     // The patch before it is higher than the screen, so its heading only passes.
@@ -272,15 +272,15 @@ fn check_conversation(terminal: &mut Terminal) -> Result {
     terminal.see_text("leave the chat")?;
     terminal.send("\r")?;
     let history = terminal.see_end()?;
-    // The second is Markdown: "1. `reflow` counts".
+    // The second is Markdown: "1. `sleep` doubles".
     for text in [
         "What broke?",
-        "1. reflow counts",
+        "1. sleep doubles",
         "$ cargo test",
-        "case_00",
-        "case_59",
-        "± src/reflow.rs",
-        "for grapheme in line.graphemes(true)",
+        "case_000",
+        "case_239",
+        "± src/retry.rs",
+        "answer => return answer,",
     ] {
         let count = history.matches(text).count();
         if count != 1 {
