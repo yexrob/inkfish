@@ -1,6 +1,6 @@
 # 新内核设计
 
-依据见 [081](decisions/081-streaming-framework.md)，竖切的范围与验收见 [082](decisions/082-vertical-slice.md)。标「竖切不做」的部分只是设计，还没有代码。
+依据见 [081](decisions/081-streaming-framework.md)，竖切的范围与验收见 [082](decisions/082-vertical-slice.md)。标「竖切不做」或「还没有」的部分只是设计，没有代码。
 
 ## 一句话
 
@@ -9,12 +9,14 @@
 ## 层次
 
 ```
- components   View Text Image List、component(fn, props) element.rs style.rs event.rs
+ components   Input Select Spinner Markdown              components/
+ elements     View Text Image List、component(fn, props) element.rs style.rs event.rs
  runtime      组件、hooks、按 key 比对、effect           tree.rs hooks.rs state.rs track.rs
  feed         Feed<T>：带稳定 id 和版本号的条目序列      feed.rs
  list         锚点、开窗、按需挂载、选择、搜索、封存     list.rs select.rs search.rs seal.rs
  layout       taffy；每个列表条目是一棵独立的布局树      tree.rs list.rs
- text         断行、偏移与坐标互换                       text.rs
+ text         断行、偏移与坐标互换；行号与差异的边栏     text.rs gutter.rs
+ highlight    代码着色，在后台线程                       highlight/
  image        图片：解码、探测终端、按尺寸缓存、发送     image/
  paint        可见部分 → Buffer                          paint.rs cell.rs
  screen       Buffer → 字节；历史区；inline 与全屏       screen.rs
@@ -23,7 +25,13 @@
  testing      注入时钟和输入，读虚拟屏幕                 testing.rs
 ```
 
-除 driver 外都在 `src/next/`。
+除 driver 外都在 `src/next/`。内核是 feature `next`；另有三个可选的，各带自己的依赖：
+
+| feature | 有了什么 | 没开时 |
+|---|---|---|
+| `image` | `Picture`、`Image` | 没有这两个类型 |
+| `highlight` | 代码按语言着色 | 没有 `Text::highlight`，Markdown 里的代码是单色 |
+| `markdown` | `Markdown`、`MarkdownTheme` | 没有这两个类型 |
 
 ## 状态与更新
 
@@ -121,13 +129,56 @@ inline 时搜索和复制的请求照办，滚动的请求丢弃，历史由终�
 
 主屏和备用屏的图各存各的，所以切换时先在原来的屏上删掉，到新屏重新发。tmux 里查询和数据都用透传包起来发给外层终端，需要用户开 `allow-passthrough`；没开就问不到，用半块字符。
 
+## 组件
+
+依据与取舍见 [087](decisions/087-components.md)。组件只用公开的内核接口加少数内部接口，状态是应用持有的普通 `State`：要读、要改、要清空，直接用句柄。组件用不到的键不吞，往外传。
+
+### 输入框
+
+`Input::new(State<Draft>)` 是单行的，`.rows(n)` 允许多行并最多长到 `n` 行。`Draft` 是文字加光标加上次剪掉的文字。
+
+| 键 | 作用 |
+|---|---|
+| ← → | 移动一个字 |
+| Alt 或 Ctrl 加 ← →，Alt+B Alt+F | 移动一个词 |
+| ↑ ↓ | 按折行后的行移动；在首行、末行时传给外层 |
+| Home End，Ctrl+A Ctrl+E | 行首、行尾 |
+| Backspace Delete | 删一个字 |
+| Ctrl+W，Ctrl 或 Alt 加 Backspace | 剪掉前一个词 |
+| Alt+D，Ctrl 或 Alt 加 Delete | 剪掉后一个词 |
+| Ctrl+U Ctrl+K | 剪到行首、行尾 |
+| Ctrl+Y | 放回剪掉的文字 |
+| Alt+Enter，Ctrl+J，`\` 加 Enter，Shift+Enter（终端分得出时） | 换行，只在多行时 |
+
+Enter 和 Esc 不处理，提交、停止由外层的 `on_key` 决定。要抢在输入框前面的键用 `Input::on_key`，例如菜单打开时的 ↑ ↓ 和 Enter：`Input::on_key(select.keys())`。
+
+### 选择框
+
+`Select::new(State<usize>, choices, on_pick)`。↑ ↓ 或 Ctrl+P Ctrl+N 移动，到头绕回；Enter 或点击选定；`.numbered()` 之后 1 到 9 直接选定。`.rows(n)` 限高，选中的一项总在视野里。
+
+### 代码、行号、差异
+
+`Text::highlight(语言或文件名)` 只改颜色，不影响布局，所以颜色晚到也不会让文字跳动；用终端自己的 16 色。`Text::numbered(first)` 加行号，`Text::patch(source)` 读一个文件的 unified diff。行号和加减号是边栏，不属于文字，选择时不会带上。
+
+### Markdown
+
+`Markdown` 是数据，放在 `Feed` 的条目里：`push` 追加，`finish` 收尾，`view()` 画出来，`source()` 取回原文。从 `&str` 或 `String` 转来的是写完的文档。
+
+它按最外层的块切开，写完的块只解析一次。没写完的最后一段先整理再解析：没打完的记号先不显示，没闭合的样式先当它闭合，所以画面上不会闪过 `**` 或半个链接。已经定下来的块、列表项、代码行、引用里的块自动封存，长回答边写边进历史。
+
+代码块不画边框，用两格缩进，免得用终端自己的选择复制时带上 `│`。
+
+### 时钟
+
+`use_ticks(every)` 过一个间隔就让组件重新渲染一次，`Spinner` 用它。它让应用一直醒着，所以把会动的东西放进自己的小组件，用完就卸载。
+
 ## 事件
 
-鼠标事件从命中的最内层节点往外传，键盘事件从焦点节点往外传，处理函数返回 `Handled` 就停。`List` 内建滚轮、拖选、双击选词、三击选段。粘贴是单独的事件（`on_paste`），整段一次到达，换行统一成 `\n`（终端发的是 `\r`）。`KeyPress::is` 的键名写错时，调试构建会 panic。竖切里焦点只有一个节点，由应用设置。
+鼠标事件从命中的最内层节点往外传，键盘事件从焦点节点往外传，处理函数返回 `Handled` 就停。`List` 内建滚轮、拖选、双击选词、三击选段。粘贴是单独的事件（`on_paste`），整段一次到达，换行统一成 `\n`（终端发的是 `\r`）。`KeyPress::is` 的键名写错时，调试构建会 panic。焦点只有一个节点，由应用设置。
 
-竖切不做：焦点作用域（对话框打开时 Tab 只在里面走，关闭后还原）；键位表 `Keymap`（动作与按键分开，可改键，可生成帮助）；浮层栈。绝对定位的 `View` 按树序后画，能盖住前面的内容，竖切里的搜索框用它。
+还没有：焦点作用域（对话框打开时 Tab 只在里面走，关闭后还原）；键位表 `Keymap`（动作与按键分开，可改键，可生成帮助）；浮层栈。绝对定位的 `View` 按树序后画，能盖住前面的内容，不过还没有「点到外面就关掉」这类行为。
 
-`View::clip()` 在边框以内裁剪。光标所在的文字超出时，内容自动上移到刚好看得见光标，限高的输入框因此只要写 `.max_height(8).clip()`。`Text::rigid()` 让一段文字在宽度不够时不缩。
+`View::clip()` 在边框以内裁剪。光标所在的文字超出时，内容自动上移到刚好看得见光标；没有光标时看 `View::reveal(true)` 的那一个，选择框用它。`View::grid(columns)` 的列宽跨行对齐，`View::rule` 沿上边画一条线，表格就是这两样。`Text::rigid()` 让一段文字在宽度不够时不缩。
 
 ## 保留、降级、删除
 
@@ -140,6 +191,9 @@ inline 时搜索和复制的请求照办，滚动的请求丢弃，历史由终�
 - 全屏时放 `List` 的列要写 `.grow()`，否则列表只有内容那么高。
 - 不把 ZWJ 表情合成一个字形的终端，会画得比我们算的宽，那一行后面会错位。
 - `Feed` 不支持中间插入。
-- 没有内建输入框。
+- 输入框没有撤销，单行时太长也是折行，只露出光标所在的那一行，不横向滚动。只有终端分得出 Shift+Enter 时它才是换行。
+- 选择框限高时，没有「上面、下面还有」的提示。
+- Markdown 的表格写完整个才进历史。链接的定义写在后面时，已经进了历史的部分不会跟着变成链接。居中、右对齐的单元格里，折行后的文字在自己那一块里是左对齐的。
+- 链接只发 OSC 8。不认它的终端看不到地址，要显示就把 `MarkdownTheme::show_addresses` 打开。
 - 图片不支持 Sixel 和 iTerm2 协议，不放动图。WezTerm 和 Konsole 有图形协议但没有占位符，用半块字符。
 - 复制只发 OSC 52，终端是否收下没有回音。tmux 默认不接受窗格里的程序写剪贴板，超过约 1 MB 的序列会被丢掉。
