@@ -526,7 +526,7 @@ impl ListNode {
             self.position = Position::At { id, row };
         }
         // What the pointer is on stays there while the button is down.
-        if matches!(&self.held, Some(held) if matches!(held.grip, Grip::Text(_)))
+        if self.is_text_held()
             && self.position == Position::End
             && let Some(top) = self.visible.first()
         {
@@ -1016,10 +1016,14 @@ impl ListNode {
         self.copying = None;
     }
 
+    fn is_text_held(&self) -> bool {
+        matches!(&self.held, Some(held) if matches!(held.grip, Grip::Text(_)))
+    }
+
     fn selection_stage(&self) -> SelectionStage {
         if self.selection.as_ref().is_none_or(Selection::is_empty) {
             SelectionStage::None
-        } else if self.held.is_some() {
+        } else if self.is_text_held() {
             SelectionStage::Dragging
         } else if self.copying.is_some() {
             SelectionStage::Collecting
@@ -1032,7 +1036,7 @@ impl ListNode {
     /// the last row of the screen stand for all beyond: the pointer gets no
     /// further.
     pub(super) fn pull(&self, y: i32, screen: i32) -> Option<Pull> {
-        if matches!(&self.held, Some(held) if matches!(held.grip, Grip::Scrollbar)) {
+        if !self.is_text_held() {
             return None;
         }
         let Rect { y0, y1, .. } = self.rect;

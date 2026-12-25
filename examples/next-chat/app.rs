@@ -274,6 +274,8 @@ fn footer(cx: &mut Scope, props: &Footer) -> Element {
         }
         if key.is("ctrl+o") {
             end_search();
+            // Inline, what is selected would not show.
+            list.clear_selection();
             screen.set_mode(match screen.mode() {
                 Mode::Inline => Mode::Fullscreen,
                 Mode::Fullscreen => Mode::Inline,

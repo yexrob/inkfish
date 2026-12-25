@@ -150,23 +150,33 @@ impl Pool {
                 self.switch(style, cell, level, output);
                 style = cell;
             }
-            if cell.glyph & POOLED != 0 {
-                let grapheme = &self.graphemes.values[(cell.glyph & !POOLED) as usize];
-                output.extend_from_slice(grapheme.as_bytes());
-            } else {
-                let c = char::from_u32(cell.glyph).unwrap_or(' ');
-                output.extend_from_slice(c.encode_utf8(&mut [0; 4]).as_bytes());
-            }
+            self.write_glyph(cell, output);
         }
         if !style.same_style(Cell::BLANK) {
             self.switch(style, Cell::BLANK, level, output);
         }
     }
 
-    fn switch(&self, from: Cell, to: Cell, level: ColorLevel, output: &mut Vec<u8>) {
-        if level == ColorLevel::None {
-            return;
+    /// The characters of `row`.
+    pub(super) fn text(&self, row: &[Cell]) -> String {
+        let mut bytes = Vec::new();
+        for &cell in row.iter().filter(|cell| !cell.is_continuation()) {
+            self.write_glyph(cell, &mut bytes);
         }
+        String::from_utf8_lossy(&bytes).into_owned()
+    }
+
+    fn write_glyph(&self, cell: Cell, output: &mut Vec<u8>) {
+        if cell.glyph & POOLED != 0 {
+            let grapheme = &self.graphemes.values[(cell.glyph & !POOLED) as usize];
+            output.extend_from_slice(grapheme.as_bytes());
+        } else {
+            let c = char::from_u32(cell.glyph).unwrap_or(' ');
+            output.extend_from_slice(c.encode_utf8(&mut [0; 4]).as_bytes());
+        }
+    }
+
+    fn switch(&self, from: Cell, to: Cell, level: ColorLevel, output: &mut Vec<u8>) {
         if from.link != to.link {
             output.extend_from_slice(b"\x1b]8;;");
             if to.link != 0 {
@@ -175,7 +185,10 @@ impl Pool {
             }
             output.extend_from_slice(b"\x1b\\");
         }
-        if (from.fg, from.bg, from.attrs) == (to.fg, to.bg, to.attrs) {
+        // Without color, attributes still tell what is selected or found.
+        let has_colors = level != ColorLevel::None;
+        let recolors = has_colors && (from.fg, from.bg) != (to.fg, to.bg);
+        if from.attrs == to.attrs && !recolors {
             return;
         }
         output.extend_from_slice(b"\x1b[0");
@@ -195,9 +208,7 @@ impl Pool {
     /// The characters of `row`, without trailing blanks.
     #[cfg(test)]
     pub(super) fn plain(&self, row: &[Cell]) -> String {
-        let mut bytes = Vec::new();
-        self.serialize(row, ColorLevel::None, &mut bytes);
-        String::from_utf8(bytes).unwrap().trim_end().to_owned()
+        self.text(row).trim_end().to_owned()
     }
 }
 
@@ -398,6 +409,9 @@ mod tests {
             String::from_utf8(bytes).unwrap(),
             "\x1b[0;1;44ma\x1b[0;44m \x1b[0m"
         );
+        let mut bytes = Vec::new();
+        pool.serialize(buffer.rows().next().unwrap(), ColorLevel::None, &mut bytes);
+        assert_eq!(String::from_utf8(bytes).unwrap(), "\x1b[0;1ma\x1b[0m ");
     }
 
     #[test]

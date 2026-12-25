@@ -294,11 +294,7 @@ impl Output {
     pub(super) fn text(&self, pool: &Pool) -> Vec<String> {
         self.live
             .rows()
-            .map(|row| {
-                let mut bytes = Vec::new();
-                pool.serialize(content(row), ColorLevel::None, &mut bytes);
-                String::from_utf8_lossy(&bytes).into_owned()
-            })
+            .map(|row| pool.text(content(row)))
             .collect()
     }
 
