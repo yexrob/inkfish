@@ -1,5 +1,7 @@
 //! Key presses as components see them.
 
+use unicode_segmentation::UnicodeSegmentation as _;
+
 use crate::input::keypress::ParsedKey;
 
 /// Whether an event stops here or goes on to the enclosing view.
@@ -62,9 +64,37 @@ pub struct KeyPress {
     pub shift: bool,
 }
 
+fn is_modifier(name: &str) -> bool {
+    matches!(name, "" | "ctrl" | "alt" | "shift")
+}
+
+fn is_key(name: &str) -> bool {
+    const NAMES: [&str; 15] = [
+        "enter",
+        "esc",
+        "tab",
+        "space",
+        "backspace",
+        "delete",
+        "insert",
+        "up",
+        "down",
+        "left",
+        "right",
+        "home",
+        "end",
+        "pageup",
+        "pagedown",
+    ];
+    let function = name.strip_prefix('f').map(str::parse::<u8>);
+    NAMES.contains(&name) || matches!(function, Some(Ok(_))) || name.graphemes(true).count() == 1
+}
+
 impl KeyPress {
     /// Whether this is the key `pattern` names: modifiers and a key joined by
     /// `+`, such as `ctrl+f`, `shift+tab`, `pageup` or `/`.
+    ///
+    /// Debug builds panic on a pattern that names no key.
     pub fn is(&self, pattern: &str) -> bool {
         let (modifiers, name) = match pattern.rfind('+') {
             Some(at) if at + 1 < pattern.len() => (&pattern[..at], &pattern[at + 1..]),
@@ -72,6 +102,10 @@ impl KeyPress {
             Some(at) => (pattern[..at].trim_end_matches('+'), "+"),
             None => ("", pattern),
         };
+        debug_assert!(
+            is_key(name) && modifiers.split('+').all(is_modifier),
+            "no key is called {pattern:?}"
+        );
         let has = |modifier: &str| modifiers.split('+').any(|part| part == modifier);
         let named = match &self.code {
             Code::Text(text) => {
@@ -177,5 +211,15 @@ mod tests {
         assert_eq!(key("你好").text(), Some("你好"));
         assert_eq!(key("A").text(), Some("A"));
         assert_eq!(key("\x06").text(), None);
+        for pattern in ["ctrl+f12", "shift++", "é", "alt+space"] {
+            assert!(!key("x").is(pattern));
+        }
+    }
+
+    #[test]
+    #[should_panic = "no key is called \"ctrl+entr\""]
+    #[cfg(debug_assertions)]
+    fn a_misspelled_pattern_is_found_out() {
+        key("x").is("ctrl+entr");
     }
 }

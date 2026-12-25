@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 
 use super::process::{ProcessTerminal, Registration};
 use super::{Message, environment};
+use crate::ColorLevel;
 use crate::next::app::{App, Next};
 use crate::next::{Element, Options};
 use crate::runtime::ExitResult;
@@ -32,7 +33,7 @@ pub fn run(root: impl Into<Element>, options: Options) -> ExitResult {
         return Err(error.into());
     }
     let env = |key: &str| std::env::var_os(key).map(|value| value.to_string_lossy().into_owned());
-    let level = environment::color_level(true, cfg!(windows), env);
+    let level = color_level(env);
     let mut registration = terminal.register(sender.clone());
     let mut app = App::new(root.into(), Box::new(terminal), level, options);
     app.queue().set_wake(sender);
@@ -51,6 +52,16 @@ pub fn run(root: impl Into<Element>, options: Options) -> ExitResult {
         End::Signal => loop {
             std::thread::park();
         },
+    }
+}
+
+/// See <https://no-color.org>.
+fn color_level(env: impl Fn(&str) -> Option<String>) -> ColorLevel {
+    let is_refused = env("NO_COLOR").is_some_and(|value| !value.is_empty());
+    if is_refused && env("FORCE_COLOR").is_none() {
+        ColorLevel::None
+    } else {
+        environment::color_level(true, cfg!(windows), env)
     }
 }
 
@@ -116,5 +127,25 @@ fn drive(
             }
         };
         waiting.extend(message);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn no_color_yields_only_to_force_color() {
+        let level = |set: &[(&str, &str)]| {
+            color_level(|key| {
+                let value = set.iter().find(|(name, _)| *name == key)?.1;
+                Some(value.to_owned())
+            })
+        };
+        let terminal = ("COLORTERM", "truecolor");
+        assert_eq!(level(&[terminal, ("NO_COLOR", "1")]), ColorLevel::None);
+        assert_ne!(level(&[terminal, ("NO_COLOR", "")]), ColorLevel::None);
+        let forced = [terminal, ("NO_COLOR", "1"), ("FORCE_COLOR", "3")];
+        assert_eq!(level(&forced), ColorLevel::TrueColor);
     }
 }
