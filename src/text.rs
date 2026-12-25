@@ -1,6 +1,7 @@
 //! Text that keeps its source: line breaking yields byte ranges, so any
 //! column on screen maps back to an offset and any offset to a position.
 
+use std::borrow::Cow;
 use std::cell::Cell;
 use std::ops::Range;
 use std::rc::Rc;
@@ -9,7 +10,7 @@ use unicode_segmentation::UnicodeSegmentation;
 
 use crate::Color;
 use crate::cell::Rect;
-use crate::gutter::{Gutter, Patch};
+use crate::gutter::{self, Gutter, Patch, PatchError};
 use crate::highlight::Code;
 use crate::style::Style;
 use crate::width::grapheme_width;
@@ -32,6 +33,9 @@ struct Run {
     end: usize,
     style: Style,
 }
+
+/// How far a long line of code goes on beyond its indentation.
+pub(crate) const CODE_HANG: u16 = 2;
 
 /// Builds text from pieces with their own styles.
 #[derive(Clone, Debug, Default)]
@@ -103,6 +107,7 @@ pub struct Text {
     runs: Rc<[Run]>,
     base: Style,
     wrap: Wrap,
+    hang: Option<u16>,
     selectable: bool,
     rigid: bool,
     cursor: Option<usize>,
@@ -121,6 +126,7 @@ impl Text {
             runs: Rc::default(),
             base: Style::new(),
             wrap: Wrap::default(),
+            hang: None,
             selectable: true,
             rigid: false,
             cursor: None,
@@ -132,21 +138,27 @@ impl Text {
         }
     }
 
-    /// The lines a patch adds, removes and keeps, with their numbers and
-    /// signs beside them. Between two places in the file stands a `⋮`.
+    /// The lines a patch adds, removes and keeps, with signs beside them, and
+    /// numbers for those the new file has. Between two places in the file
+    /// stands a `⋮`.
     ///
     /// `source` is a unified diff of one file, with or without a header,
-    /// which is not shown. `None` when it is anything else or incomplete.
-    /// Color the code with `Self::highlight`.
-    pub fn patch(source: &str) -> Option<Self> {
+    /// which is not shown. Color the code with `Self::highlight`. Long lines
+    /// [hang](Self::hang) by two columns unless told otherwise.
+    ///
+    /// Copying from it gives the code alone, unless removed lines are among
+    /// what is selected with others, or more than one place in the file is:
+    /// then it gives a diff again.
+    pub fn patch(source: &str) -> Result<Self, PatchError> {
         let Patch {
             lines,
             gutter,
             hunks,
         } = Patch::read(source)?;
-        Some(Self {
+        Ok(Self {
             gutter: Some(Rc::new(gutter)),
             gaps: hunks.into(),
+            hang: Some(CODE_HANG),
             ..Self::from(lines)
         })
     }
@@ -178,6 +190,14 @@ impl Text {
         self
     }
 
+    /// Has a line that takes several rows go on below its own indentation and
+    /// `columns` further in, so that it is told from the next line. Without
+    /// this it goes on at the left edge.
+    pub fn hang(mut self, columns: u16) -> Self {
+        self.hang = Some(columns);
+        self
+    }
+
     /// Whether selection, copy and search see this text. Turn it off for
     /// bullets, line numbers and other decoration.
     pub fn selectable(mut self, selectable: bool) -> Self {
@@ -206,9 +226,11 @@ impl Text {
     }
 
     /// Shows a number beside each line, starting with `first`. They are no
-    /// part of the text: nothing selects, copies or finds them.
+    /// part of the text: nothing selects, copies or finds them. Long lines
+    /// [hang](Self::hang) by two columns unless told otherwise.
     pub fn numbered(mut self, first: usize) -> Self {
         self.gutter = Some(Rc::new(Gutter::numbers(first, &self.content)));
+        self.hang.get_or_insert(CODE_HANG);
         self
     }
 
@@ -217,12 +239,17 @@ impl Text {
     /// the name of a file.
     ///
     /// The text shows without them until they are worked out in the
-    /// background.
+    /// background. Spans with a color of their own keep it, and so do the
+    /// lines a [patch](Self::patch) removes.
     #[cfg(feature = "highlight")]
     pub fn highlight(mut self, language: impl Into<Rc<str>>) -> Self {
         if !self.gaps.is_empty() {
-            // The signs of a patch tell enough.
-            self.runs = Rc::default();
+            // For the lines a patch adds, the signs tell enough.
+            let plain = |run: &Run| Run {
+                style: gutter::beside_code(&run.style),
+                ..*run
+            };
+            self.runs = self.runs.iter().map(plain).collect();
         }
         self.language = Some(language.into());
         self
@@ -273,6 +300,14 @@ impl Text {
         &self.content
     }
 
+    /// What to copy when the bytes of `range` are selected.
+    pub(crate) fn copied(&self, range: Range<usize>) -> Cow<'_, str> {
+        match &self.gutter {
+            Some(gutter) => gutter.copied(&self.content, range),
+            None => Cow::Borrowed(&self.content[range]),
+        }
+    }
+
     pub(crate) fn is_selectable(&self) -> bool {
         self.selectable
     }
@@ -292,15 +327,17 @@ impl Text {
     /// Whether both break into the same lines.
     pub(crate) fn same_shape(&self, other: &Self) -> bool {
         self.wrap == other.wrap
+            && self.hang == other.hang
             && self.margins() == other.margins()
             && (Rc::ptr_eq(&self.content, &other.content) || self.content == other.content)
     }
 
-    /// The styled pieces of `range`, in order.
+    /// The styled pieces of `range`, in order, and whether a span gives them a
+    /// color of their own.
     pub(crate) fn styles(
         &self,
         range: Range<usize>,
-    ) -> impl Iterator<Item = (Range<usize>, Style)> {
+    ) -> impl Iterator<Item = (Range<usize>, Style, bool)> {
         let first = self.runs.partition_point(|run| run.end <= range.start);
         let mut start = range.start;
         let mut runs = self.runs[first..].iter();
@@ -308,18 +345,22 @@ impl Text {
             if start >= range.end {
                 return None;
             }
-            let (end, style) = match runs.next() {
-                Some(run) => (run.end.min(range.end), self.base.under(&run.style)),
-                None => (range.end, self.base.clone()),
+            let (end, style, is_colored) = match runs.next() {
+                Some(Run { end, style }) => (
+                    range.end.min(*end),
+                    self.base.under(style),
+                    style.fg.is_some(),
+                ),
+                None => (range.end, self.base.clone(), false),
             };
             let piece = start..end;
             start = end;
-            Some((piece, style))
+            Some((piece, style, is_colored))
         })
     }
 
     pub(crate) fn lines(&self, columns: usize) -> Lines {
-        Lines::new(&self.content, columns, self.wrap)
+        Lines::hanging(&self.content, columns, self.wrap, self.hang)
     }
 
     /// Columns of `lines` out of sight on the left when they show in
@@ -452,6 +493,9 @@ impl<'a> Iterator for Clusters<'a> {
 pub(crate) struct Line {
     start: u32,
     end: u32,
+    /// Free columns before the first byte.
+    pub(crate) indent: u32,
+    /// With the free columns.
     pub(crate) width: u32,
     /// An ellipsis follows the shown bytes.
     pub(crate) cut: bool,
@@ -544,65 +588,82 @@ struct Break {
     end: usize,
     width: usize,
     next: usize,
-    next_column: usize,
 }
 
 impl Lines {
     pub(crate) fn new(text: &str, columns: usize, wrap: Wrap) -> Self {
+        Self::hanging(text, columns, wrap, None)
+    }
+
+    /// Breaks lines at words so that they go on `hang` columns further in than
+    /// they begin.
+    fn hanging(text: &str, columns: usize, wrap: Wrap, hang: Option<u16>) -> Self {
         let mut lines = Self::default();
         let mut start = 0;
         for source in text.split('\n') {
             let end = start + source.trim_end_matches('\r').len();
             match wrap {
-                Wrap::Word => lines.wrap(text, start..end, columns.max(1)),
+                Wrap::Word => {
+                    let indent = hang.map_or(0, |hang| {
+                        let words = text[start..end].trim_start_matches([' ', '\t']);
+                        let own = width(text, start..end - words.len());
+                        // Leave as much for the words.
+                        (own + usize::from(hang)).min(columns / 2)
+                    });
+                    lines.wrap(text, start..end, columns.max(1), indent);
+                }
                 Wrap::Truncate => lines.truncate(text, start..end, columns),
-                Wrap::Clip => lines.push(start..end, width(text, start..end), false),
+                Wrap::Clip => lines.push(start..end, 0, width(text, start..end)),
             }
             start += source.len() + 1;
         }
         lines
     }
 
-    fn push(&mut self, range: Range<usize>, width: usize, cut: bool) {
+    fn push(&mut self, range: Range<usize>, indent: usize, width: usize) {
         self.width = self.width.max(width);
         self.rows.push(Line {
             start: range.start as u32,
             end: range.end as u32,
+            indent: indent as u32,
             width: width as u32,
-            cut,
+            cut: false,
         });
     }
 
     fn truncate(&mut self, text: &str, range: Range<usize>, columns: usize) {
         let full = width(text, range.clone());
         if full <= columns {
-            return self.push(range, full, false);
+            return self.push(range, 0, full);
         }
         let mut column = 0;
         for cluster in clusters(text, range.clone()) {
             let next = column + cluster.width_at(column);
             if next + 1 > columns {
-                return self.push(range.start..cluster.start, (column + 1).min(columns), true);
+                self.push(range.start..cluster.start, 0, (column + 1).min(columns));
+                self.rows.last_mut().expect("just added").cut = true;
+                return;
             }
             column = next;
         }
     }
 
-    fn wrap(&mut self, text: &str, range: Range<usize>, columns: usize) {
+    /// Every row but the first has `indent` free columns.
+    fn wrap(&mut self, text: &str, range: Range<usize>, columns: usize, indent: usize) {
         let mut start = range.start;
+        let mut left = 0;
         let mut column = 0;
         let mut chance: Option<Break> = None;
         let mut previous: Option<Cluster> = None;
-        for cluster in clusters(text, range.clone()) {
+        let mut rest = clusters(text, range.clone());
+        while let Some(cluster) = rest.next() {
             if cluster.is_space() {
-                let next = column + cluster.width_at(column);
                 match &mut chance {
                     Some(chance)
                         if chance.next == cluster.start
                             && previous.is_some_and(|p| p.is_space()) =>
                     {
                         chance.next = cluster.end();
-                        chance.next_column = next;
                     }
                     // Indentation is content; breaking after it would leave
                     // a blank row above the word.
@@ -611,12 +672,11 @@ impl Lines {
                             end: cluster.start,
                             width: column,
                             next: cluster.end(),
-                            next_column: next,
                         });
                     }
                     _ => {}
                 }
-                column = next;
+                column += cluster.width_at(column);
                 previous = Some(cluster);
                 continue;
             }
@@ -627,29 +687,31 @@ impl Lines {
                     end: cluster.start,
                     width: column,
                     next: cluster.start,
-                    next_column: column,
                 });
             }
-            let mut wide = cluster.width_at(column);
-            if wide > 0 && column > 0 && column + wide > columns {
-                match chance.take() {
+            let wide = cluster.width_at(column);
+            if wide > 0 && column > left && column + wide > columns {
+                start = match chance.take() {
                     Some(chance) => {
-                        self.push(start..chance.end, chance.width, false);
-                        start = chance.next;
-                        column -= chance.next_column;
+                        self.push(start..chance.end, left, chance.width);
+                        chance.next
                     }
                     None => {
-                        self.push(start..cluster.start, column.min(columns), false);
-                        start = cluster.start;
-                        column = 0;
+                        self.push(start..cluster.start, left, column.min(columns));
+                        cluster.start
                     }
-                }
-                wide = cluster.width_at(column);
+                };
+                // What went over goes on the next row, which has fewer columns.
+                rest = clusters(text, start..range.end);
+                previous = None;
+                left = indent;
+                column = indent;
+                continue;
             }
             column += wide;
             previous = Some(cluster);
         }
-        self.push(start..range.end, column.min(columns), false);
+        self.push(start..range.end, left, column.min(columns));
     }
 
     /// The row holding `offset`. An offset in the spaces a break swallowed
@@ -662,8 +724,12 @@ impl Lines {
 
     /// The column where `offset` starts on `row`.
     pub(crate) fn column_on(&self, text: &str, row: usize, offset: usize) -> usize {
-        let line = self.rows[row].range();
-        width(text, line.start..offset.clamp(line.start, line.end))
+        let line = self.rows[row];
+        let range = line.range();
+        let before = range.start..offset.clamp(range.start, range.end);
+        clusters(text, before).fold(line.indent as usize, |column, cluster| {
+            column + cluster.width_at(column)
+        })
     }
 
     /// Where in the text a cursor at `column` of `row` stands, or as near to
@@ -684,7 +750,7 @@ impl Lines {
         let Some(line) = self.rows.get(row) else {
             return text.len()..text.len();
         };
-        let mut at = 0;
+        let mut at = line.indent as usize;
         for cluster in clusters(text, line.range()) {
             at += cluster.width_at(at);
             if at > column {
@@ -833,6 +899,37 @@ mod tests {
     }
 
     #[test]
+    fn a_hanging_line_goes_on_further_in() {
+        let shown = |text: &str, columns| -> Vec<_> {
+            let lines = Lines::hanging(text, columns, Wrap::Word, Some(2));
+            let rows = lines.rows.iter();
+            rows.map(|line| {
+                assert!(line.width as usize <= columns);
+                " ".repeat(line.indent as usize) + &text[line.range()]
+            })
+            .collect()
+        };
+        let text = "  let a = call(one, two);\nend";
+        assert_eq!(
+            shown(text, 14),
+            ["  let a =", "    call(one,", "    two);", "end"]
+        );
+        // Half of the columns are for the words.
+        assert_eq!(shown("        abcd ef", 10), ["        ab", "     cd ef"]);
+        assert_eq!(shown("ab", 1), ["a", "b"]);
+        // A word can be too long for the rows that hang only.
+        assert_eq!(
+            shown("    a bcdefghi", 10),
+            ["    a", "     bcdef", "     ghi"]
+        );
+        let lines = Lines::hanging(text, 14, Wrap::Word, Some(2));
+        let call = text.find("call").unwrap();
+        assert_eq!(lines.column_on(text, 1, call + 1), 5);
+        assert_eq!(lines.cluster_at(text, 1, 5), call + 1..call + 2);
+        assert_eq!(lines.cluster_at(text, 1, 0), call..call + 1);
+    }
+
+    #[test]
     fn wide_text_breaks_anywhere_but_around_punctuation() {
         assert_eq!(rows("hello 你好世界", 10), ["hello 你好", "世界"]);
         assert_eq!(rows("你好世界。", 8), ["你好世", "界。"]);
@@ -887,8 +984,8 @@ mod tests {
         assert_eq!(
             pieces,
             [
-                (1..2, Style::new().bold().dim()),
-                (2..4, Style::new().dim())
+                (1..2, Style::new().bold().dim(), false),
+                (2..4, Style::new().dim(), false)
             ]
         );
     }

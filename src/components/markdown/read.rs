@@ -7,6 +7,7 @@ use pulldown_cmark::{
 };
 
 use super::{Links, MarkdownTheme, link_name, options};
+use crate::text::CODE_HANG;
 use crate::{Attrs, Element, Justify, Spans, Style, Text, View};
 
 /// Bullets by how deep the list is in others.
@@ -197,7 +198,9 @@ impl<'a> Reader<'a> {
         if code.ends_with('\n') {
             code.pop();
         }
-        let mut text = Text::new(code).style(self.theme.code_block.clone());
+        let mut text = Text::new(code)
+            .style(self.theme.code_block.clone())
+            .hang(CODE_HANG);
         if self.stable.is_some() {
             text = text.sealed(sealed);
         }

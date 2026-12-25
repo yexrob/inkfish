@@ -100,7 +100,7 @@ pub fn entry(entry: &Entry) -> Element {
             }),
         ),
         Entry::Edit { file, patch } => {
-            let change = Text::patch(patch).unwrap_or_else(|| Text::new(*patch));
+            let change = Text::patch(patch).unwrap_or_else(|_| Text::new(*patch));
             action("±", file, Some(change.highlight(*file)))
         }
         Entry::Note(text) => View::row()

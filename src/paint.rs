@@ -312,12 +312,15 @@ impl<'a> Painter<'a> {
         let sheet = node.sheet.as_ref().map(|sheet| sheet.borrow());
         for (offset, line) in shown.iter().enumerate() {
             let y = clip.y0 + offset as i32;
-            let mut column = 0;
+            let mut column = line.indent as usize;
             let mut brush = self.pool.brush(&Style::new());
             let pieces = node
                 .text
                 .styles(line.range())
-                .flat_map(|(range, style)| highlight::styles(sheet.as_deref(), range, style));
+                .flat_map(|(range, style, is_colored)| {
+                    let sheet = sheet.as_deref().filter(|_| !is_colored);
+                    highlight::styles(sheet, range, style)
+                });
             for (range, style) in pieces {
                 brush = self.pool.brush(&style);
                 for cluster in clusters(content, range) {

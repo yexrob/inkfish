@@ -77,8 +77,8 @@ fn numbers_stand_beside_lines_and_are_no_part_of_them() {
             "118  line 28",
             "119  line 29",
             "120  one that is",
-            "     too long to",
-            "     fit",
+            "       too long",
+            "       to fit",
             "121  last",
         ]
     );
@@ -106,7 +106,7 @@ fn a_patch_shows_numbers_and_signs() {
         rows[..4],
         [
             " 9   fn main() {",
-            "10 -     old();",
+            "   -     old();",
             "10 +     new();",
             "11   }",
         ]
@@ -116,6 +116,28 @@ fn a_patch_shows_numbers_and_signs() {
     assert_eq!(color(9, 1), vt100::Color::Idx(1));
     assert_eq!(color(9, 2), vt100::Color::Idx(2));
     assert_eq!(color(5, 0), vt100::Color::Default);
+}
+
+#[test]
+fn what_is_copied_from_a_patch_is_code_or_shows_that_it_is_a_patch() {
+    let patch = "@@ -1,3 +1,3 @@\n one\n-two\n+2\n three\n";
+    let texts = Texts::default();
+    let texts_in_list = vec![Text::patch(patch).unwrap()];
+    let mut terminal = texts.open(20, 6, Mode::Fullscreen, texts_in_list);
+    let mut copied = |from, to| {
+        let row = |terminal: &Terminal, text| {
+            let rows = terminal.rows();
+            rows.iter().position(|row| row.ends_with(text)).unwrap() as u16
+        };
+        let (from, to) = (row(&terminal, from), row(&terminal, to));
+        terminal.mouse(0, 5, from, true);
+        terminal.mouse(32, 15, to, true);
+        terminal.mouse(0, 15, to, false);
+        texts.copied.borrow_mut().pop().unwrap()
+    };
+    assert_eq!(copied("2", "three"), "2\nthree");
+    assert_eq!(copied("two", "two"), "two");
+    assert_eq!(copied("one", "2"), " one\n-two\n+2");
 }
 
 const UP: &str = "\x1b[A";
@@ -392,6 +414,8 @@ fn a_select_can_serve_an_input_box() {
 
 #[cfg(feature = "highlight")]
 mod highlight {
+    use ink_rs::{Color, Spans, Style};
+
     use super::*;
 
     /// The color, and whether it is dimmed.
@@ -452,6 +476,28 @@ mod highlight {
         assert_eq!(color(&terminal, "two"), comment);
         assert_eq!(color(&terminal, "three"), comment);
         assert_ne!(color(&terminal, "let"), comment);
+    }
+
+    #[test]
+    fn a_color_of_its_own_stays_with_the_text() {
+        let patch = "@@ -1,2 +1,2 @@\n let a = 1;\n-let b = 2;\n+let c = 3;\n";
+        let text = Text::patch(patch).unwrap().highlight("rust");
+        let red = Style::new().fg(Color::Red);
+        let mut mixed = Spans::new();
+        mixed.push("let", red);
+        mixed.push(" d = 4;", Style::new());
+        let mixed = Text::from(mixed).highlight("rust");
+        let root = View::column().child(text).child(mixed);
+        let mut terminal = Terminal::new(30, 6, Mode::Inline, root);
+        settle(&mut terminal);
+        let red = vt100::Color::Idx(1);
+        for gone in ["let b", "2;", "let d"] {
+            assert_eq!(color(&terminal, gone).0, red, "{gone}");
+        }
+        let code = color(&terminal, "let a");
+        assert_ne!(code, PLAIN);
+        assert_eq!(color(&terminal, "let c"), code);
+        assert_eq!(color(&terminal, "4;"), color(&terminal, "3;"));
     }
 
     #[test]

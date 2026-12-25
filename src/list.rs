@@ -1207,9 +1207,10 @@ impl ListNode {
             let extent = self.extent(tree, me, index);
             let item = &self.items[&id];
             for (ordinal, text) in item.texts.iter().enumerate() {
-                let content = tree.text(text.node).content();
-                if let Some(range) = copying.selection.slice(id, ordinal as u32, content) {
-                    copying.push(text.rect, &item.decor, &content[range]);
+                let content = tree.text(text.node);
+                let range = (copying.selection).slice(id, ordinal as u32, content.content());
+                if let Some(range) = range {
+                    copying.push(text.rect, &item.decor, &content.copied(range));
                 }
             }
             if !is_mounted && let Some(item) = self.items.remove(&id) {

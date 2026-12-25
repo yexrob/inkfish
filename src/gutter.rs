@@ -1,6 +1,10 @@
 //! What stands left of the lines of a text: their numbers, or what a patch
 //! does to them.
 
+use std::borrow::Cow;
+use std::fmt;
+use std::ops::Range;
+
 use crate::Color;
 use crate::style::Style;
 use crate::text::Spans;
@@ -20,19 +24,23 @@ enum Marks {
     Patch(Vec<Change>),
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Debug)]
 struct Change {
     kind: Kind,
+    /// Its number in the new file.
     number: Option<usize>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 enum Kind {
     Kept,
     Added,
     Removed,
-    /// Lines were left out before this one, which says where it is.
-    Skipped,
+    /// Lines were left out before this one, which says where it is. With the
+    /// ranges of the hunk it begins.
+    Skipped(Box<str>),
+    /// `\ No newline at end of file`.
+    Remark,
 }
 
 fn digits(number: usize) -> usize {
@@ -69,27 +77,100 @@ impl Gutter {
                 };
                 let number = change.number.map(|number| number.to_string());
                 let number = number.as_deref().unwrap_or_default();
-                match change.kind {
-                    Kind::Skipped => (format!("{:>digits$}", '⋮'), Style::new().dim()),
-                    Kind::Kept => (format!("{number:>digits$}"), Style::new().dim()),
-                    Kind::Added => (format!("{number:>digits$} +"), change.kind.style()),
-                    Kind::Removed => (format!("{number:>digits$} -"), change.kind.style()),
-                }
+                let mark = match change.kind {
+                    Kind::Skipped(_) => format!("{:>digits$}", '⋮'),
+                    Kind::Kept => format!("{number:>digits$}"),
+                    Kind::Added | Kind::Removed => {
+                        format!("{number:>digits$} {}", change.kind.sign())
+                    }
+                    Kind::Remark => String::new(),
+                };
+                let style = match change.kind {
+                    Kind::Kept => Style::new().dim(),
+                    _ => change.kind.style(),
+                };
+                (mark, style)
             }
         }
+    }
+
+    /// What to copy when the bytes of `range` of the text are selected: code
+    /// that makes sense where it goes, or else something that shows it is a
+    /// diff.
+    pub(crate) fn copied<'a>(&self, content: &'a str, range: Range<usize>) -> Cow<'a, str> {
+        let selected = &content[range.clone()];
+        let Marks::Patch(changes) = &self.marks else {
+            return Cow::Borrowed(selected);
+        };
+        let first = content[..range.start].matches('\n').count();
+        let lines = || changes[first..].iter().zip(selected.split_inclusive('\n'));
+        let has = |kind: Kind| lines().any(|(change, _)| change.kind == kind);
+        let is_code = lines()
+            .all(|(change, _)| matches!(change.kind, Kind::Kept | Kind::Added | Kind::Removed));
+        let versions_mix = has(Kind::Removed) && (has(Kind::Kept) || has(Kind::Added));
+        if is_code && !versions_mix {
+            return Cow::Borrowed(selected);
+        }
+        let mut diff = String::new();
+        for (change, line) in lines() {
+            match &change.kind {
+                Kind::Skipped(ranges) => {
+                    diff.push_str(ranges);
+                    diff.push_str(if line.trim_end().is_empty() { "" } else { " " });
+                }
+                kind => diff.push_str(kind.sign()),
+            }
+            diff.push_str(line);
+        }
+        Cow::Owned(diff)
     }
 }
 
 impl Kind {
-    fn style(self) -> Style {
+    fn style(&self) -> Style {
         match self {
             Self::Kept => Style::new(),
             Self::Added => Style::new().fg(Color::Green),
             Self::Removed => Style::new().fg(Color::Red),
-            Self::Skipped => Style::new().dim(),
+            Self::Skipped(_) | Self::Remark => Style::new().dim(),
+        }
+    }
+
+    /// What a diff has before the line.
+    fn sign(&self) -> &'static str {
+        match self {
+            Self::Kept => " ",
+            Self::Added => "+",
+            Self::Removed => "-",
+            Self::Skipped(_) | Self::Remark => "",
         }
     }
 }
+
+/// The style of a line of a patch when the colors of its language show: green
+/// gives way to them.
+pub(crate) fn beside_code(style: &Style) -> Style {
+    if *style == Kind::Added.style() {
+        Style::new()
+    } else {
+        style.clone()
+    }
+}
+
+/// Why something is not a patch [`crate::Text::patch`] can show.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PatchError {
+    line: usize,
+    reason: &'static str,
+}
+
+impl fmt::Display for PatchError {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        write!(f, "line {} of the patch: {}", self.line, self.reason)
+    }
+}
+
+impl std::error::Error for PatchError {}
 
 /// A patch of one file, taken apart.
 pub(crate) struct Patch {
@@ -124,83 +205,108 @@ impl Side {
     }
 }
 
+struct Hunk<'a> {
+    old: Side,
+    new: Side,
+    /// All that comes before the heading.
+    ranges: &'a str,
+    heading: &'a str,
+}
+
 /// Reads `@@ -1,2 +1,3 @@ heading`.
-fn hunk(line: &str) -> Option<(Side, Side, &str)> {
+fn hunk(line: &str) -> Option<Hunk<'_>> {
     let (ranges, heading) = line.strip_prefix("@@ ")?.split_once(" @@")?;
     let (old, new) = ranges.split_once(' ')?;
-    Some((
-        Side::read(old, '-')?,
-        Side::read(new, '+')?,
-        heading.trim_start(),
-    ))
+    Some(Hunk {
+        old: Side::read(old, '-')?,
+        new: Side::read(new, '+')?,
+        ranges: &line[..line.len() - heading.len()],
+        heading: heading.trim_start(),
+    })
 }
 
 impl Patch {
     /// Reads a unified diff of one file. What precedes the first hunk is left
-    /// out. `None` when it is anything else, or not complete.
-    pub(crate) fn read(source: &str) -> Option<Self> {
-        let mut lines = Vec::new();
+    /// out.
+    pub(crate) fn read(source: &str) -> Result<Self, PatchError> {
+        let mut lines: Vec<(Change, &str)> = Vec::new();
         let mut hunks = Vec::new();
-        let mut sides: Option<(Side, Side)> = None;
-        for line in source.lines() {
-            let Some((old, new)) = sides
+        let mut open: Option<Hunk> = None;
+        for (index, line) in source.lines().enumerate() {
+            let error = |reason| PatchError {
+                line: index + 1,
+                reason,
+            };
+            let Some(Hunk { old, new, .. }) = open
                 .as_mut()
-                .filter(|(old, new)| old.left > 0 || new.left > 0)
+                .filter(|hunk| hunk.old.left > 0 || hunk.new.left > 0)
             else {
-                match hunk(line) {
-                    Some((old, new, heading)) => {
-                        // The numbers tell where the first one is.
-                        if !(hunks.is_empty() && heading.is_empty()) {
-                            lines.push((Kind::Skipped, None, heading));
-                        }
-                        hunks.push(lines.len().saturating_sub(1));
-                        sides = Some((old, new));
+                if let Some(hunk) = hunk(line) {
+                    // The numbers tell where the first one is.
+                    if !(hunks.is_empty() && hunk.heading.is_empty()) {
+                        let change = Change {
+                            kind: Kind::Skipped(hunk.ranges.into()),
+                            number: None,
+                        };
+                        lines.push((change, hunk.heading));
                     }
-                    None if sides.is_none() => {}
-                    None if line.starts_with('\\') => lines.push((Kind::Kept, None, line)),
-                    // Blank lines may follow a patch.
-                    None if line.trim().is_empty() => {}
-                    None => return None,
+                    hunks.push(lines.len().saturating_sub(1));
+                    open = Some(hunk);
+                } else if open.is_some() && line.starts_with('\\') {
+                    lines.push((
+                        Change {
+                            kind: Kind::Remark,
+                            number: None,
+                        },
+                        line,
+                    ));
+                } else if open.is_some() && !line.trim().is_empty() {
+                    return Err(error("not expected after the last hunk"));
                 }
                 continue;
             };
-            let sign = line.chars().next().unwrap_or(' ');
+            let too_many = || error("more lines than the hunk says it has");
             let text = line.get(1..).unwrap_or_default();
-            lines.push(match sign {
+            let (kind, number, text) = match line.chars().next().unwrap_or(' ') {
                 ' ' => {
-                    old.step()?;
-                    (Kind::Kept, Some(new.step()?), text)
+                    old.step().ok_or_else(too_many)?;
+                    (Kind::Kept, Some(new.step().ok_or_else(too_many)?), text)
                 }
-                '-' => (Kind::Removed, Some(old.step()?), text),
-                '+' => (Kind::Added, Some(new.step()?), text),
-                '\\' => (Kind::Kept, None, line),
-                _ => return None,
-            });
+                '-' => {
+                    old.step().ok_or_else(too_many)?;
+                    (Kind::Removed, None, text)
+                }
+                '+' => (Kind::Added, Some(new.step().ok_or_else(too_many)?), text),
+                '\\' => (Kind::Remark, None, line),
+                _ => return Err(error("expected a line that begins with a space, + or -")),
+            };
+            lines.push((Change { kind, number }, text));
         }
-        let (old, new) = sides?;
-        if (old.left, new.left) != (0, 0) {
-            return None;
-        }
-        let highest = lines.iter().filter_map(|&(_, number, _)| number).max();
-        let changes = lines
-            .iter()
-            .map(|&(kind, number, _)| Change { kind, number });
-        let gutter = Gutter {
-            marks: Marks::Patch(changes.collect()),
-            digits: digits(highest.unwrap_or(0)).max(2),
+        let end = |reason| PatchError {
+            line: source.lines().count() + 1,
+            reason,
         };
+        let last = open.ok_or_else(|| end("ends without a hunk, such as `@@ -1 +1 @@`"))?;
+        if (last.old.left, last.new.left) != (0, 0) {
+            return Err(end("ends before the hunk does"));
+        }
+        let highest = lines.iter().filter_map(|(change, _)| change.number).max();
         let mut text = Spans::new();
         let mut starts = Vec::with_capacity(lines.len());
-        for (index, (kind, _, line)) in lines.iter().enumerate() {
+        for (index, (change, line)) in lines.iter().enumerate() {
             if index > 0 {
                 text.push("\n", Style::new());
             }
             starts.push(text.as_str().len());
-            text.push(line, kind.style());
+            text.push(line, change.kind.style());
         }
-        Some(Self {
+        let changes = lines.into_iter().map(|(change, _)| change);
+        Ok(Self {
             lines: text,
-            gutter,
+            gutter: Gutter {
+                marks: Marks::Patch(changes.collect()),
+                digits: digits(highest.unwrap_or(0)).max(2),
+            },
             hunks: hunks
                 .into_iter()
                 .filter_map(|line| starts.get(line).copied())
@@ -230,14 +336,12 @@ diff --git a/x.rs b/x.rs
 +hundred
 ";
 
-    fn shown(source: &str) -> Option<Vec<String>> {
+    fn shown(source: &str) -> Result<Vec<String>, PatchError> {
         let patch = Patch::read(source)?;
         let lines = patch.lines.as_str().split('\n').enumerate();
-        Some(
-            lines
-                .map(|(index, line)| format!("{:6}{line}", patch.gutter.mark(index).0))
-                .collect(),
-        )
+        Ok(lines
+            .map(|(index, line)| format!("{:6}{line}", patch.gutter.mark(index).0))
+            .collect())
     }
 
     #[test]
@@ -246,13 +350,13 @@ diff --git a/x.rs b/x.rs
             shown(PATCH).unwrap(),
             [
                 "  1   one",
-                "  2 - two",
+                "    - two",
                 "  2 + 2",
                 "  3 + --- not a header",
                 "  4   three",
                 "  ⋮   fn last() {",
                 " 99   ninety-nine",
-                " 99 - hundred",
+                "    - hundred",
                 "      \\ No newline at end of file",
                 "100 + hundred",
             ]
@@ -268,12 +372,50 @@ diff --git a/x.rs b/x.rs
 
     #[test]
     fn what_is_not_the_patch_of_one_file_is_refused() {
-        assert!(shown("").is_none());
-        assert!(shown("just text").is_none());
+        let error = |source: &str| shown(source).unwrap_err().to_string();
+        assert_eq!(
+            error("just text"),
+            "line 2 of the patch: ends without a hunk, such as `@@ -1 +1 @@`"
+        );
         // Still being written.
-        assert!(shown("@@ -1,2 +1,2 @@\n one\n").is_none());
-        assert!(shown(&format!("{PATCH}{PATCH}")).is_none());
-        assert!(shown("@@ -1 +1 @@\n-a\n+b\n+c").is_none());
+        assert_eq!(
+            error("@@ -1,2 +1,2 @@\n one\n"),
+            "line 3 of the patch: ends before the hunk does"
+        );
+        assert_eq!(
+            error(&format!("{PATCH}{PATCH}")),
+            "line 15 of the patch: not expected after the last hunk"
+        );
+        assert_eq!(
+            error("@@ -1 +1 @@\n-a\n-b"),
+            "line 3 of the patch: more lines than the hunk says it has"
+        );
+        assert_eq!(
+            error("@@ -1 +1 @@\n-a\nb"),
+            "line 3 of the patch: expected a line that begins with a space, + or -"
+        );
         assert_eq!(shown("@@ -1 +1 @@\n-a\n+b\n\n").unwrap().len(), 2);
+    }
+
+    #[test]
+    fn copied_lines_are_code_of_one_version_or_a_diff() {
+        let patch = Patch::read(PATCH).unwrap();
+        let content = patch.lines.as_str();
+        let copied = |from: &str, to: &str| {
+            let start = content.find(from).unwrap();
+            let end = start + content[start..].find(to).unwrap() + to.len();
+            patch.gutter.copied(content, start..end).into_owned()
+        };
+        assert_eq!(copied("wo", "wo"), "wo");
+        assert_eq!(copied("2", "three"), "2\n--- not a header\nthree");
+        assert_eq!(copied("one", "2"), " one\n-two\n+2");
+        assert_eq!(
+            copied("three", "ninety-nine\n"),
+            " three\n@@ -98,2 +99,2 @@ fn last() {\n ninety-nine\n"
+        );
+        assert_eq!(
+            copied("No newline", "hundred"),
+            "No newline at end of file\n+hundred"
+        );
     }
 }

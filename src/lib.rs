@@ -52,6 +52,7 @@ pub use element::{Align, Element, Inset, Justify, Key, View, component};
 pub use error::Error;
 pub use event::{Code, Handled, KeyPress};
 pub use feed::{Feed, ItemId};
+pub use gutter::PatchError;
 pub use handle::{AlreadySuspended, AppHandle};
 pub use hooks::Scope;
 #[cfg(feature = "image")]
