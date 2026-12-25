@@ -14,7 +14,7 @@ mod chat;
 mod composer;
 mod script;
 
-use ink_rs::{Mode, Options, component, run};
+use inkfish::{Mode, Options, component, run};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut options = Options::default();

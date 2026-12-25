@@ -168,7 +168,7 @@ impl Reader {
         let wake = Arc::new(unsafe { OwnedHandle::from_raw_handle(event) });
         let wake_read = wake.clone();
         let thread = thread::Builder::new()
-            .name("ink-stdin".into())
+            .name("inkfish-stdin".into())
             .spawn(move || read(input, wake_read, route))?;
         Ok(Self { wake, thread })
     }
@@ -290,7 +290,7 @@ pub(in crate::driver) fn install_events(
         // NtQueryInformationProcess to find conhost. Poll without those dependencies.
         let mut previous = size();
         thread::Builder::new()
-            .name("ink-resize".into())
+            .name("inkfish-resize".into())
             .spawn(move || {
                 loop {
                     thread::sleep(Duration::from_millis(100));

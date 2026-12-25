@@ -1,4 +1,4 @@
-# 设计
+# inkfish 的设计
 
 依据见 [081](decisions/081-streaming-framework.md)，竖切的范围与验收见 [082](decisions/082-vertical-slice.md)。标「竖切不做」或「还没有」的部分只是设计，没有代码。
 

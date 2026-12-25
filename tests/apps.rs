@@ -4,7 +4,7 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::Duration;
 
-use ink_rs::{
+use inkfish::{
     BorderStyle, Color, Element, Feed, Handled, Inset, ItemId, List, ListHandle, Mode, Scope,
     Screen, SelectionStage, State, Style, Text, View, component,
 };

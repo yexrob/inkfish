@@ -5,8 +5,8 @@
 
 use std::time::Duration;
 
-use ink_rs::testing::Harness;
-use ink_rs::{Element, Mode, Options};
+use inkfish::testing::Harness;
+use inkfish::{Element, Mode, Options};
 
 pub struct Terminal {
     pub harness: Harness,

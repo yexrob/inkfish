@@ -22,8 +22,8 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use chat::Entry;
-use ink_rs::testing::Harness;
-use ink_rs::{Element, Feed, List, ListHandle, Markdown, Mode, Options, Scope, View, component};
+use inkfish::testing::Harness;
+use inkfish::{Element, Feed, List, ListHandle, Markdown, Mode, Options, Scope, View, component};
 
 const LINES: usize = 100_000;
 /// Fewer than there are screens to scroll through.

@@ -9,7 +9,7 @@ use std::path::Path;
 use std::rc::Rc;
 
 use image::{ImageFormat, Rgba, RgbaImage};
-use ink_rs::{
+use inkfish::{
     Element, Handled, Image, List, Mode, Options, Picture, Scope, Text, View, component, run,
 };
 

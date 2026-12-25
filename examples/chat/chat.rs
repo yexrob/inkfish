@@ -1,6 +1,6 @@
 //! The conversation and how each entry looks.
 
-use ink_rs::{
+use inkfish::{
     Color, Element, Feed, ItemId, List, ListHandle, Markdown, Scope, Screen, Spans, State, Style,
     Text, View, component,
 };

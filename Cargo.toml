@@ -1,6 +1,6 @@
 [package]
-name = "ink-rs"
-version = "0.1.8"
+name = "inkfish"
+version = "0.1.0"
 edition = "2024"
 rust-version = "1.88"
 description = "A framework for terminal apps whose content streams in and grows long"

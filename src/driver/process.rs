@@ -14,10 +14,10 @@ use crate::terminal::Terminal;
 /// events on Windows: Ctrl+C, Ctrl+Break, close, logoff and shutdown.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Termination {
-    /// ink-rs restores the terminal and ends the process.
+    /// inkfish restores the terminal and ends the process.
     #[default]
     Handled,
-    /// ink-rs installs no handlers for termination signals or console events.
+    /// inkfish installs no handlers for termination signals or console events.
     /// The application handles them and ends its apps with
     /// [`crate::AppHandle::exit`].
     Application,

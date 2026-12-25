@@ -3,7 +3,7 @@
 use std::cell::Cell;
 use std::rc::Rc;
 
-use ink_rs::{
+use inkfish::{
     Color, Element, Feed, ItemId, List, Markdown, MarkdownTheme, Mode, Scope, Style, View,
     component,
 };

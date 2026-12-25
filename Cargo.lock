@@ -213,8 +213,8 @@ dependencies = [
 ]
 
 [[package]]
-name = "ink-rs"
-version = "0.1.8"
+name = "inkfish"
+version = "0.1.0"
 dependencies = [
  "filedescriptor",
  "image",

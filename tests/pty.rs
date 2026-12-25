@@ -21,9 +21,9 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use ink_rs::{Element, Handled, KeyPress, Mode, Options, Scope, Text, View, component, run};
+use inkfish::{Element, Handled, KeyPress, Mode, Options, Scope, Text, View, component, run};
 #[cfg(unix)]
-use ink_rs::{Termination, set_termination};
+use inkfish::{Termination, set_termination};
 use session::{Session, contents_with_scrollback};
 #[cfg(unix)]
 use signal_hook::consts::SIGTERM;

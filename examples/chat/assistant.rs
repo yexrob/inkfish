@@ -4,7 +4,7 @@
 use std::sync::{Arc, mpsc};
 use std::time::Duration;
 
-use ink_rs::{AppHandle, Feed, ItemId, Markdown, Scope, State};
+use inkfish::{AppHandle, Feed, ItemId, Markdown, Scope, State};
 
 use crate::chat::Entry;
 use crate::script::{self, Event};

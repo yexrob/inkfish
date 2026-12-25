@@ -1,7 +1,7 @@
 //! What is below the conversation: the box to type in, what takes its place
 //! and the status line.
 
-use ink_rs::{
+use inkfish::{
     AppHandle, BorderStyle, Choice, Color, Draft, Element, Handled, Input, Justify, KeyPress,
     ListInfo, Mode, Scope, Select, SelectionStage, Spinner, State, Style, Text, View, Wrap,
 };

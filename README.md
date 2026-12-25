@@ -1,24 +1,23 @@
-# ink-rs
+# inkfish
 
 A Rust framework for terminal apps whose content streams in and grows long:
 coding agents, chats, log viewers, build and test runners.
 
 Most of what such an app shows is a list that never stops growing, and its last
-entry is still being written. ink-rs is built around that list. You can scroll,
+entry is still being written. inkfish is built around that list. You can scroll,
 search, select and copy in it while it grows, and what is finished goes to the
 terminal's own scrollback, where it stays after the app has ended.
 
-Not related to [ink!](https://use.ink) smart contracts.
-
-> **Status:** this is a rewrite that is not released yet, and its API still
-> changes. The 0.1 releases on crates.io are a port of Ink with a different API.
+> **Status:** not released yet, and the API still changes. inkfish is the rewrite
+> of [ink-rs](https://crates.io/crates/ink-rs), a port of Ink with a different
+> API.
 
 ## A chat in 50 lines
 
 ```rust,no_run
 use std::{thread, time::Duration};
 
-use ink_rs::{
+use inkfish::{
     AppHandle, Draft, Element, Error, Feed, Handled, Input, List, Options, Scope, Text, View,
     component, run,
 };

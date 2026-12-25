@@ -115,7 +115,7 @@ impl InputParser {
 }
 
 /// Decodes an SGR mouse report: `None` when `sequence` is not one, `Some(None)`
-/// for buttons 8 to 11 (back, forward), which ink-rs drops.
+/// for buttons 8 to 11 (back, forward), which inkfish drops.
 fn mouse_report(sequence: &str) -> Option<Option<MouseEvent>> {
     let payload = sequence.strip_prefix("\x1b[<")?;
     let release = payload.ends_with('m');

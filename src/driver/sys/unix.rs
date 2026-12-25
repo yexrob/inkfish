@@ -107,7 +107,7 @@ impl Reader {
         let input = File::from(io::stdin().as_fd().try_clone_to_owned()?);
         let (wake, wake_read) = socketpair().map_err(fd_error)?;
         let thread = thread::Builder::new()
-            .name("ink-stdin".into())
+            .name("inkfish-stdin".into())
             .spawn(move || read(input, wake_read, route))?;
         Ok(Self { wake, thread })
     }
@@ -181,7 +181,7 @@ pub(in crate::driver) fn install_events(
         }
         let mut signals = Signals::new(handled)?;
         thread::Builder::new()
-            .name("ink-signals".into())
+            .name("inkfish-signals".into())
             .spawn(move || {
                 for signal in signals.forever() {
                     match signal {

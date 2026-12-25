@@ -6,9 +6,9 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use image::{ImageFormat, Rgba, RgbaImage};
-use ink_rs::testing::Harness;
-use ink_rs::testing::TestTerminal;
-use ink_rs::{
+use inkfish::testing::Harness;
+use inkfish::testing::TestTerminal;
+use inkfish::{
     ColorLevel, Element, Handled, Image, List, Mode, Options, Picture, Scope, Screen, View,
     component,
 };

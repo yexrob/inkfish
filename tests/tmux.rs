@@ -10,8 +10,8 @@ use std::process::Command;
 use std::rc::Rc;
 use std::time::Duration;
 
-use ink_rs::testing::Harness;
-use ink_rs::{
+use inkfish::testing::Harness;
+use inkfish::{
     BorderStyle, Element, Feed, ItemId, List, Mode, Options, Scope, Screen, Style, Text, View,
     component,
 };
@@ -34,7 +34,7 @@ impl Tmux {
             return None;
         }
         let mut tmux = Self {
-            socket: format!("ink-next-{name}-{}", std::process::id()),
+            socket: format!("inkfish-{name}-{}", std::process::id()),
             pane: None,
             written: 0,
         };

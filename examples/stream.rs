@@ -8,7 +8,7 @@ use std::io::{BufRead, BufReader};
 use std::process::Command;
 use std::rc::Rc;
 
-use ink_rs::{
+use inkfish::{
     AppHandle, Element, Error, Feed, Handled, List, Mode, Options, Scope, Spinner, State, Text,
     View, component, run,
 };

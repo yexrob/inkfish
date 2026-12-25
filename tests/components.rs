@@ -4,7 +4,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use std::time::Duration;
 
-use ink_rs::{
+use inkfish::{
     Choice, Draft, Element, Feed, Handled, Input, KeyPress, List, Mode, Scope, Select, Spinner,
     State, Text, View, component,
 };
@@ -450,7 +450,7 @@ fn a_select_can_serve_an_input_box() {
 
 #[cfg(feature = "highlight")]
 mod highlight {
-    use ink_rs::{Color, Spans, Style};
+    use inkfish::{Color, Spans, Style};
 
     use super::*;
 
