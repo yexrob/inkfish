@@ -758,6 +758,21 @@ impl ListNode {
     fn marks(&self, tree: &Tree, id: i64) -> Vec<Mark> {
         let mut marks = Vec::new();
         let texts = &self.items[&id].texts;
+        if let Some(selection) = &self.selection {
+            let (first, last) = selection.items();
+            if (first..=last).contains(&id) {
+                marks.extend(texts.iter().enumerate().filter_map(|(ordinal, text)| {
+                    let content = tree.text(text.node).content();
+                    let range = selection.slice(id, ordinal as u32, content)?;
+                    Some(Mark {
+                        text: ordinal as u32,
+                        range,
+                        style: self.spec.selection.clone(),
+                    })
+                }));
+            }
+        }
+        // Matches stay visible inside the selection.
         if let Some(search) = &self.search {
             for (index, hit) in search.hits(id).iter().enumerate() {
                 let Some(text) = texts.get(hit.text as usize) else {
@@ -774,20 +789,6 @@ impl ListNode {
                         self.spec.matches.clone()
                     },
                 });
-            }
-        }
-        if let Some(selection) = &self.selection {
-            let (first, last) = selection.items();
-            if (first..=last).contains(&id) {
-                marks.extend(texts.iter().enumerate().filter_map(|(ordinal, text)| {
-                    let content = tree.text(text.node).content();
-                    let range = selection.slice(id, ordinal as u32, content)?;
-                    Some(Mark {
-                        text: ordinal as u32,
-                        range,
-                        style: self.spec.selection.clone(),
-                    })
-                }));
             }
         }
         marks
@@ -979,10 +980,14 @@ impl ListNode {
         if self.search.as_ref().is_some_and(|s| s.query == query) {
             return;
         }
-        let near = self.search.as_ref().map(Search::origin);
-        if let Some(from) = near.or_else(|| self.visible.last().map(|item| item.id)) {
-            self.search = Some(Search::new(query, from, self.spec.source.revision()));
-        }
+        let source = &self.spec.source;
+        let from = match (&self.search, self.visible.last()) {
+            (Some(search), _) => search.origin(),
+            (None, Some(item)) => item.id,
+            // Nothing was shown yet.
+            (None, None) => source.len().checked_sub(1).map_or(0, |i| source.meta(i).id),
+        };
+        self.search = Some(Search::new(query, from, source.revision()));
     }
 
     /// Whether a search has items to look at.

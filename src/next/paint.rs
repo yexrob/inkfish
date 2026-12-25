@@ -185,7 +185,7 @@ impl<'a> Painter<'a> {
                     y1: rect.y0 + row as i32 + 1,
                 };
                 self.buffer
-                    .restyle(area.intersect(clip), self.pool.brush(&mark.style));
+                    .highlight(area.intersect(clip), self.pool.brush(&mark.style));
             }
         }
         if let Some(offset) = node.text.cursor_offset() {

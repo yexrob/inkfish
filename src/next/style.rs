@@ -28,6 +28,10 @@ impl Attrs {
         self.0 & other.0 == other.0
     }
 
+    pub(super) fn without(self, other: Self) -> Self {
+        Self(self.0 & !other.0)
+    }
+
     pub(super) fn sgr(self) -> impl Iterator<Item = &'static str> {
         [
             (Self::BOLD, "1"),

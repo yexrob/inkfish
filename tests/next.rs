@@ -364,6 +364,24 @@ fn search_goes_up_from_the_window_and_wraps() {
 }
 
 #[test]
+fn a_search_in_an_empty_list_finds_what_comes_later() {
+    let chat = Chat::new([]);
+    let (mut terminal, handles) = chat.open(12, 6, Mode::Fullscreen);
+    terminal.act(|| handles.list.search("word"));
+    let search = |list: ListHandle| {
+        let search = list.info().search.unwrap();
+        (search.current, search.total, search.done)
+    };
+    assert_eq!(search(handles.list), (None, 0, true));
+    terminal.act(|| {
+        handles.feed.push("a word".into());
+    });
+    assert_eq!(search(handles.list), (None, 1, true));
+    terminal.act(|| handles.list.previous_match());
+    assert_eq!(search(handles.list), (Some(1), 1, true));
+}
+
+#[test]
 fn matches_are_highlighted_across_a_wrap() {
     let chat = Chat::new(["some words that wrap".to_owned()]);
     let (mut terminal, handles) = chat.open(12, 6, Mode::Fullscreen);
@@ -375,6 +393,42 @@ fn matches_are_highlighted_across_a_wrap() {
     assert_eq!(terminal.rows()[..2], ["some words", "that wrap"]);
     assert!(!marked(0, 4) && marked(0, 5) && marked(0, 9) && !marked(0, 10));
     assert!(marked(1, 0) && marked(1, 3) && !marked(1, 4));
+}
+
+#[test]
+fn highlights_look_the_same_over_any_text() {
+    fn root(cx: &mut Scope, (): &()) -> Element {
+        let feed = cx.use_feed(|| [()]);
+        let list = cx.use_list();
+        cx.use_effect((), move || list.search("b"));
+        let texts = |(): &()| {
+            View::column()
+                .child(Text::new("a b").fg(Color::Red).dim())
+                .child(Text::new("a b").bold())
+        };
+        View::column()
+            .grow()
+            .child(List::new(feed, texts).handle(list))
+            .into()
+    }
+    let mut terminal = Terminal::new(6, 3, Mode::Fullscreen, component(root, ()));
+    terminal.mouse(0, 0, 0, true);
+    terminal.mouse(32, 5, 1, true);
+    terminal.act(|| ());
+    let screen = terminal.parser.screen();
+    let look = |y, x| {
+        let cell = screen.cell(y, x).unwrap();
+        (cell.inverse(), cell.fgcolor(), cell.bgcolor(), cell.dim())
+    };
+    let plain = vt100::Color::Default;
+    let selected = (true, plain, plain, false);
+    assert_eq!((look(0, 0), look(1, 0)), (selected, selected));
+    // Matches show inside the selection.
+    for y in [0, 1] {
+        let (inverse, _, back, dim) = look(y, 2);
+        assert!(!inverse && back != plain && !dim);
+    }
+    assert!(screen.cell(1, 0).unwrap().bold());
 }
 
 #[test]

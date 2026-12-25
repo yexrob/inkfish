@@ -299,17 +299,18 @@ impl Buffer {
         }
     }
 
-    /// Lays the values set in `brush` over the cells of `area`, which must lie
-    /// inside the grid.
-    pub(super) fn restyle(&mut self, area: Rect, brush: Brush) {
+    /// Highlights the cells of `area`, which must lie inside the grid, with the
+    /// values set in `brush`. An inverse highlight looks the same over text of
+    /// any color.
+    pub(super) fn highlight(&mut self, area: Rect, brush: Brush) {
         for y in area.y0..area.y1 {
             for x in area.x0..area.x1 {
                 let cell = &mut self.cells[y as usize * self.width + x as usize];
-                if brush.fg != Ink::default() {
+                if brush.fg != Ink::default() || brush.attrs.contains(Attrs::INVERSE) {
                     cell.fg = brush.fg;
                 }
                 cell.bg = brush.bg.unwrap_or(cell.bg);
-                cell.attrs = cell.attrs | brush.attrs;
+                cell.attrs = cell.attrs.without(Attrs::INVERSE | Attrs::DIM) | brush.attrs;
             }
         }
     }
