@@ -4,6 +4,10 @@
 //! ```sh
 //! cargo run --release --example chat --features markdown,highlight -- --history 100000
 //! ```
+//!
+//! While a question waits, keys go to the draft if there is one, until Tab.
+//! Alt+Up and Alt+Down go from one of your messages to the next, Ctrl+F
+//! searches, and Ctrl+D or Ctrl+C on an empty draft quits.
 
 mod assistant;
 mod chat;

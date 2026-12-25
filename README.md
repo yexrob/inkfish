@@ -109,7 +109,8 @@ without cloning.
 **Questions that wait for a pause**
 
 - `View::guard` keeps what someone is typing from answering a question that has
-  just appeared.
+  just appeared. The chat example shows how to leave the focus with a draft that
+  is not finished.
 
 **Tests**
 
