@@ -103,10 +103,8 @@ pub(crate) struct App {
     pool: Pool,
     /// The mode the terminal is in.
     mode: Mode,
-    /// The size the last frame was drawn for, and the one it had when the
-    /// main screen was last seen.
+    /// The size the last frame was drawn for.
     drawn_size: (u16, u16),
-    inline_size: (u16, u16),
     targets: Vec<Target>,
     parser: InputParser,
     escape_at: Option<Duration>,
@@ -140,7 +138,6 @@ impl App {
             pool: Pool::default(),
             mode: Mode::Inline,
             drawn_size: size,
-            inline_size: size,
             targets: Vec::new(),
             parser: InputParser::default(),
             escape_at: None,
@@ -754,16 +751,11 @@ impl App {
             Mode::Fullscreen => {
                 self.output.clear(bytes);
                 bytes.extend_from_slice(ENTER);
-                self.inline_size = self.store.screen.size();
             }
             Mode::Inline => {
+                // The cursor is back where the frame was. Terminals keep it
+                // below the same text when the size changes meanwhile.
                 bytes.extend_from_slice(LEAVE);
-                let size = self.store.screen.size();
-                if size != self.inline_size {
-                    // The cursor may be anywhere after a resize; the bottom
-                    // row is safe to go on from.
-                    bytes.extend_from_slice(format!("\x1b[{};1H\r\n", size.1).as_bytes());
-                }
                 self.output.forget();
             }
         }
@@ -844,7 +836,6 @@ impl App {
         self.read_size();
         self.resized_at = None;
         self.drawn_size = self.store.screen.size();
-        self.inline_size = self.drawn_size;
     }
 
     /// Draws the last frame, unmounts and gives the terminal back.

@@ -12,7 +12,8 @@ use std::time::Duration;
 
 use ink_rs::testing::Harness;
 use ink_rs::{
-    BorderStyle, Element, Feed, ItemId, List, Options, Scope, Style, Text, View, component,
+    BorderStyle, Element, Feed, ItemId, List, Mode, Options, Scope, Screen, Style, Text, View,
+    component,
 };
 
 const FRAME: Duration = Duration::from_millis(17);
@@ -117,6 +118,7 @@ struct Session {
     tmux: Tmux,
     harness: Harness,
     feed: Feed<String>,
+    screen: Screen,
     answer: ItemId,
     questions: usize,
 }
@@ -127,11 +129,12 @@ impl Session {
         let out = Rc::new(Cell::new(None));
         let root = component(chat, Chat(questions, out.clone()));
         let harness = Harness::new(columns, rows, Options::default(), root);
-        let feed = out.take().expect("rendered");
+        let (feed, screen) = out.take().expect("rendered");
         let mut session = Self {
             tmux,
             harness,
             feed,
+            screen,
             answer: feed.push(String::new()),
             questions,
         };
@@ -171,7 +174,7 @@ impl Session {
 }
 
 #[derive(Clone)]
-struct Chat(usize, Rc<Cell<Option<Feed<String>>>>);
+struct Chat(usize, Rc<Cell<Option<(Feed<String>, Screen)>>>);
 
 impl PartialEq for Chat {
     fn eq(&self, other: &Self) -> bool {
@@ -182,7 +185,7 @@ impl PartialEq for Chat {
 fn chat(cx: &mut Scope, Chat(questions, out): &Chat) -> Element {
     let questions = *questions;
     let feed = cx.use_feed(move || (0..questions).map(|n| format!("question-{n}")));
-    out.set(Some(feed));
+    out.set(Some((feed, cx.use_screen())));
     View::column()
         .child(List::new(feed, |text: &String| Text::new(text.clone())))
         .child(
@@ -263,6 +266,36 @@ fn a_terminal_that_shrinks_and_grows_back_is_drawn_again() {
     session.resize(60, 20);
     session.advance(SETTLED);
     session.check(&format!("a b c d e f {}", asked(60)));
+}
+
+#[test]
+fn a_size_changed_in_fullscreen_leaves_no_gap_inline() {
+    std::thread::scope(|scope| {
+        for (questions, size) in [
+            (40, (60, 34)),
+            (40, (60, 9)),
+            (40, (35, 26)),
+            (3, (60, 34)),
+            (3, (35, 7)),
+        ] {
+            scope.spawn(move || {
+                let name = format!("away-{questions}-{}", size.1);
+                let Some(mut session) = Session::open(&name, 60, 20, questions) else {
+                    return;
+                };
+                session.answer("a\nb");
+                session.screen.set_mode(Mode::Fullscreen);
+                session.advance(FRAME);
+                session.resize(size.0, size.1);
+                session.advance(SETTLED);
+                session.screen.set_mode(Mode::Inline);
+                session.advance(SETTLED);
+                session.check(&format!("a b {}", asked(size.0.into())));
+                let transcript = session.tmux.transcript();
+                assert!(!transcript.trim().contains("\n\n"), "{transcript}");
+            });
+        }
+    });
 }
 
 /// The size changes when a frame has been written and tmux has not read it.
