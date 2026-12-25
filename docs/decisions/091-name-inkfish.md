@@ -35,4 +35,4 @@ Claude 定怎么改：
 
 ## 结果
 
-`958b814`。带全部特性和不带特性的完整测试、各特性和 Windows 目标的 clippy、文档都通过。没有做的：GitHub 仓库改名和跟着换的 `repository`，在 crates.io 发布。两样都要另行请示。
+`958b814`。带全部特性和不带特性的完整测试、各特性和 Windows 目标的 clippy、文档都通过。GitHub 仓库改名和在 crates.io 发布见 [092](092-release-0-1-0-alpha-1.md)。

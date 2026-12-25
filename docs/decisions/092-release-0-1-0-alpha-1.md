@@ -1,8 +1,8 @@
 # 发布 inkfish 0.1.0-alpha.1，GitHub 仓库改名
 
 - 日期：2026-12-25
-- 状态：实施中
-- 提交：见「结果」
+- 状态：已实施
+- 提交：`d48e1ab` chore: release 0.1.0-alpha.1
 - Brief：无，主 agent 自己做
 
 ## 背景
@@ -15,7 +15,7 @@
 
 Claude 定怎么做：
 
-1. 发的是当前的真代码，不是空包。预发布版本不会被 `cargo add inkfish` 或 `"0.1"` 这样的要求选中，要写全版本号才用得到。
+1. 发的是当前的真代码，不是空包。`"0.1"` 这样的要求选不中预发布版本。不过在有正式版本之前，`cargo add inkfish` 会选中它，写下的 `"0.1.0-alpha.1"` 又会接受以后的 0.1 各版，所以 README 建议用 `=` 钉住。
 2. 先改仓库名，再发布，这样包里的 `repository` 从一开始就打得开。
 3. 不推送分支，也不打标签：用户的答复没有说到推送。代价是 crates.io 页面上指向 `docs/` 的链接看到的是 `main` 上的旧文档，等 `next` 推上去并合进 `main` 才对。
 4. ink-rs 与 eink-rs 已发布的版本不动，不撤回，也不标弃用。
@@ -34,3 +34,8 @@ Claude 定怎么做：
 4. `cargo publish`，然后从 crates.io 拉下来编译一次。
 
 ## 结果
+
+- `d48e1ab` 改版本号、`repository` 和 README。`cargo publish --dry-run` 通过。
+- GitHub 仓库改名为 `inkfish`，旧地址 301 跳转到新地址；本地的 `origin` 已更新，两个 worktree 共用。
+- `cargo publish` 成功。在一个新项目里从 crates.io 装下来，开全部特性，编译 README 里的例子通过。
+- 没有推送分支，没有打标签。
