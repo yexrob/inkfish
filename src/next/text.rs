@@ -1,0 +1,649 @@
+//! Text that keeps its source: line breaking yields byte ranges, so any
+//! column on screen maps back to an offset and any offset to a position.
+
+use std::ops::Range;
+use std::rc::Rc;
+
+use unicode_segmentation::UnicodeSegmentation;
+
+use super::style::Style;
+use crate::Color;
+use crate::text::width::grapheme_width;
+
+/// What happens to a line wider than its box.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Wrap {
+    /// Breaks at spaces and between wide characters, and inside words that
+    /// do not fit on a line.
+    #[default]
+    Word,
+    /// Keeps one row and ends it with an ellipsis.
+    Truncate,
+    /// Keeps one row and cuts it at the edge.
+    Clip,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Run {
+    end: usize,
+    style: Style,
+}
+
+/// Builds text from pieces with their own styles.
+#[derive(Clone, Debug, Default)]
+pub struct Spans {
+    content: String,
+    runs: Vec<Run>,
+}
+
+impl Spans {
+    /// No text.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Appends `text` in `style`.
+    pub fn push(&mut self, text: &str, style: Style) {
+        if text.is_empty() {
+            return;
+        }
+        self.content.push_str(text);
+        let end = self.content.len();
+        match self.runs.last_mut() {
+            Some(run) if run.style == style => run.end = end,
+            _ => self.runs.push(Run { end, style }),
+        }
+    }
+
+    /// The text so far.
+    pub fn as_str(&self) -> &str {
+        &self.content
+    }
+}
+
+/// A block of styled text.
+#[derive(Clone, Debug)]
+pub struct Text {
+    content: Rc<str>,
+    runs: Rc<[Run]>,
+    base: Style,
+    wrap: Wrap,
+    selectable: bool,
+    cursor: Option<usize>,
+}
+
+impl Text {
+    /// Text in one style.
+    pub fn new(content: impl Into<Rc<str>>) -> Self {
+        Self {
+            content: content.into(),
+            runs: Rc::default(),
+            base: Style::new(),
+            wrap: Wrap::default(),
+            selectable: true,
+            cursor: None,
+        }
+    }
+
+    /// Lays `style` under the styles of the spans.
+    pub fn style(mut self, style: Style) -> Self {
+        self.base = self.base.under(&style);
+        self
+    }
+
+    /// Sets the foreground color.
+    pub fn fg(self, color: Color) -> Self {
+        self.style(Style::new().fg(color))
+    }
+
+    /// Makes the text bold.
+    pub fn bold(self) -> Self {
+        self.style(Style::new().bold())
+    }
+
+    /// Makes the text dim.
+    pub fn dim(self) -> Self {
+        self.style(Style::new().dim())
+    }
+
+    /// Sets what happens to lines wider than the box.
+    pub fn wrap(mut self, wrap: Wrap) -> Self {
+        self.wrap = wrap;
+        self
+    }
+
+    /// Whether selection, copy and search see this text. Turn it off for
+    /// bullets, line numbers and other decoration.
+    pub fn selectable(mut self, selectable: bool) -> Self {
+        self.selectable = selectable;
+        self
+    }
+
+    /// Places the terminal cursor before the character at byte `offset`.
+    pub fn cursor(mut self, offset: Option<usize>) -> Self {
+        self.cursor = offset;
+        self
+    }
+
+    pub(super) fn content(&self) -> &str {
+        &self.content
+    }
+
+    pub(super) fn is_selectable(&self) -> bool {
+        self.selectable
+    }
+
+    pub(super) fn cursor_offset(&self) -> Option<usize> {
+        self.cursor
+    }
+
+    /// Whether both break into the same lines.
+    pub(super) fn same_shape(&self, other: &Self) -> bool {
+        self.wrap == other.wrap
+            && (Rc::ptr_eq(&self.content, &other.content) || self.content == other.content)
+    }
+
+    /// The styled pieces of `range`, in order.
+    pub(super) fn styles(
+        &self,
+        range: Range<usize>,
+    ) -> impl Iterator<Item = (Range<usize>, Style)> {
+        let first = self.runs.partition_point(|run| run.end <= range.start);
+        let mut start = range.start;
+        let mut runs = self.runs[first..].iter();
+        std::iter::from_fn(move || {
+            if start >= range.end {
+                return None;
+            }
+            let (end, style) = match runs.next() {
+                Some(run) => (run.end.min(range.end), self.base.under(&run.style)),
+                None => (range.end, self.base.clone()),
+            };
+            let piece = start..end;
+            start = end;
+            Some((piece, style))
+        })
+    }
+
+    pub(super) fn lines(&self, columns: usize) -> Lines {
+        Lines::new(&self.content, columns, self.wrap)
+    }
+}
+
+impl From<Spans> for Text {
+    fn from(spans: Spans) -> Self {
+        Self {
+            runs: spans.runs.into(),
+            ..Self::new(spans.content)
+        }
+    }
+}
+
+impl From<&str> for Text {
+    fn from(content: &str) -> Self {
+        Self::new(content)
+    }
+}
+
+impl From<String> for Text {
+    fn from(content: String) -> Self {
+        Self::new(content)
+    }
+}
+
+/// One user-perceived character.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Cluster<'a> {
+    pub(super) start: usize,
+    pub(super) text: &'a str,
+    width: usize,
+}
+
+impl Cluster<'_> {
+    pub(super) fn end(&self) -> usize {
+        self.start + self.text.len()
+    }
+
+    /// Columns taken when the cluster starts at `column` of its row.
+    pub(super) fn width_at(&self, column: usize) -> usize {
+        if self.text == "\t" {
+            8 - column % 8
+        } else {
+            self.width
+        }
+    }
+
+    fn is_space(&self) -> bool {
+        matches!(self.text, " " | "\t")
+    }
+
+    fn first(&self) -> char {
+        self.text.chars().next().unwrap_or(' ')
+    }
+}
+
+/// Splits `text[range]` into clusters.
+pub(super) fn clusters(text: &str, range: Range<usize>) -> Clusters<'_> {
+    Clusters {
+        text: &text[..range.end],
+        at: range.start,
+    }
+}
+
+pub(super) struct Clusters<'a> {
+    text: &'a str,
+    at: usize,
+}
+
+/// Wide characters that never join their neighbors: ideographs, kana without
+/// the combining voice marks, and CJK punctuation.
+fn stands_alone(c: char) -> bool {
+    matches!(c, '\u{4e00}'..='\u{9fff}' | '\u{3041}'..='\u{3096}' | '\u{30a1}'..='\u{30fa}'
+        | '\u{3000}'..='\u{3002}' | '\u{3008}'..='\u{3011}' | '\u{ff01}'..='\u{ff5e}')
+}
+
+impl<'a> Iterator for Clusters<'a> {
+    type Item = Cluster<'a>;
+
+    fn next(&mut self) -> Option<Cluster<'a>> {
+        let rest = &self.text[self.at..];
+        let mut chars = rest.chars();
+        let first = chars.next()?;
+        // Segmentation tables are slow. Skip them where the next character
+        // cannot attach to this one.
+        let detached = chars.next().is_none_or(|c| c.is_ascii() || stands_alone(c));
+        let (length, width) = if detached && first.is_ascii() && first != '\r' {
+            (1, usize::from(!first.is_ascii_control()))
+        } else if detached && stands_alone(first) {
+            (first.len_utf8(), 2)
+        } else {
+            let cluster = rest.graphemes(true).next().unwrap_or(rest);
+            let control = cluster.chars().all(char::is_control);
+            (
+                cluster.len(),
+                if control { 0 } else { grapheme_width(cluster) },
+            )
+        };
+        let cluster = Cluster {
+            start: self.at,
+            text: &rest[..length],
+            width,
+        };
+        self.at += length;
+        Some(cluster)
+    }
+}
+
+/// One row: the bytes shown on it and their width.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Line {
+    start: u32,
+    end: u32,
+    pub(super) width: u32,
+    /// An ellipsis follows the shown bytes.
+    pub(super) cut: bool,
+}
+
+impl Line {
+    pub(super) fn range(&self) -> Range<usize> {
+        self.start as usize..self.end as usize
+    }
+}
+
+/// The rows of a text at one width.
+#[derive(Clone, Debug, Default)]
+pub(super) struct Lines {
+    pub(super) rows: Vec<Line>,
+    pub(super) width: usize,
+}
+
+fn no_line_start(c: char) -> bool {
+    matches!(
+        c,
+        ',' | '.'
+            | ';'
+            | ':'
+            | '!'
+            | '?'
+            | ')'
+            | ']'
+            | '}'
+            | '%'
+            | '\''
+            | '"'
+            | '，'
+            | '。'
+            | '、'
+            | '；'
+            | '：'
+            | '！'
+            | '？'
+            | '）'
+            | '】'
+            | '》'
+            | '」'
+            | '』'
+            | '〕'
+            | '〉'
+            | '”'
+            | '’'
+            | '…'
+            | '—'
+            | 'ー'
+            | '々'
+            | 'ぁ'
+            | 'ぃ'
+            | 'ぅ'
+            | 'ぇ'
+            | 'ぉ'
+            | 'っ'
+            | 'ゃ'
+            | 'ゅ'
+            | 'ょ'
+            | 'ァ'
+            | 'ィ'
+            | 'ゥ'
+            | 'ェ'
+            | 'ォ'
+            | 'ッ'
+            | 'ャ'
+            | 'ュ'
+            | 'ョ'
+    )
+}
+
+fn no_line_end(c: char) -> bool {
+    matches!(
+        c,
+        '(' | '[' | '{' | '（' | '【' | '《' | '「' | '『' | '〔' | '〈' | '“' | '‘'
+    )
+}
+
+/// Whether a row may end between two clusters with no space at either side.
+fn breaks_between(before: &Cluster, after: &Cluster) -> bool {
+    (before.width == 2 || after.width == 2)
+        && after.width > 0
+        && !no_line_end(before.first())
+        && !no_line_start(after.first())
+}
+
+struct Break {
+    end: usize,
+    width: usize,
+    next: usize,
+    next_column: usize,
+}
+
+impl Lines {
+    pub(super) fn new(text: &str, columns: usize, wrap: Wrap) -> Self {
+        let mut lines = Self::default();
+        let mut start = 0;
+        for source in text.split('\n') {
+            let end = start + source.trim_end_matches('\r').len();
+            match wrap {
+                Wrap::Word => lines.wrap(text, start..end, columns.max(1)),
+                Wrap::Truncate => lines.truncate(text, start..end, columns),
+                Wrap::Clip => lines.push(start..end, width(text, start..end), false),
+            }
+            start += source.len() + 1;
+        }
+        lines
+    }
+
+    fn push(&mut self, range: Range<usize>, width: usize, cut: bool) {
+        self.width = self.width.max(width);
+        self.rows.push(Line {
+            start: range.start as u32,
+            end: range.end as u32,
+            width: width as u32,
+            cut,
+        });
+    }
+
+    fn truncate(&mut self, text: &str, range: Range<usize>, columns: usize) {
+        let full = width(text, range.clone());
+        if full <= columns {
+            return self.push(range, full, false);
+        }
+        let mut column = 0;
+        for cluster in clusters(text, range.clone()) {
+            let next = column + cluster.width_at(column);
+            if next + 1 > columns {
+                return self.push(range.start..cluster.start, (column + 1).min(columns), true);
+            }
+            column = next;
+        }
+    }
+
+    fn wrap(&mut self, text: &str, range: Range<usize>, columns: usize) {
+        let mut start = range.start;
+        let mut column = 0;
+        let mut chance: Option<Break> = None;
+        let mut previous: Option<Cluster> = None;
+        for cluster in clusters(text, range.clone()) {
+            if cluster.is_space() {
+                let next = column + cluster.width_at(column);
+                match &mut chance {
+                    Some(chance)
+                        if chance.next == cluster.start
+                            && previous.is_some_and(|p| p.is_space()) =>
+                    {
+                        chance.next = cluster.end();
+                        chance.next_column = next;
+                    }
+                    // Indentation is content; breaking after it would leave
+                    // a blank row above the word.
+                    _ if previous.is_some_and(|p| !p.is_space()) && cluster.start > start => {
+                        chance = Some(Break {
+                            end: cluster.start,
+                            width: column,
+                            next: cluster.end(),
+                            next_column: next,
+                        });
+                    }
+                    _ => {}
+                }
+                column = next;
+                previous = Some(cluster);
+                continue;
+            }
+            if cluster.start > start
+                && previous.is_some_and(|p| !p.is_space() && breaks_between(&p, &cluster))
+            {
+                chance = Some(Break {
+                    end: cluster.start,
+                    width: column,
+                    next: cluster.start,
+                    next_column: column,
+                });
+            }
+            let mut wide = cluster.width_at(column);
+            if wide > 0 && column > 0 && column + wide > columns {
+                match chance.take() {
+                    Some(chance) => {
+                        self.push(start..chance.end, chance.width, false);
+                        start = chance.next;
+                        column -= chance.next_column;
+                    }
+                    None => {
+                        self.push(start..cluster.start, column.min(columns), false);
+                        start = cluster.start;
+                        column = 0;
+                    }
+                }
+                wide = cluster.width_at(column);
+            }
+            column += wide;
+            previous = Some(cluster);
+        }
+        self.push(start..range.end, column.min(columns), false);
+    }
+
+    /// The row holding `offset`. An offset in the spaces a break swallowed
+    /// belongs to the row above it.
+    pub(super) fn row_of(&self, offset: usize) -> usize {
+        self.rows
+            .partition_point(|line| line.start as usize <= offset)
+            .saturating_sub(1)
+    }
+
+    /// The column where `offset` starts on its row.
+    pub(super) fn column_of(&self, text: &str, offset: usize) -> usize {
+        let line = self.rows[self.row_of(offset)].range();
+        width(text, line.start..offset.clamp(line.start, line.end))
+    }
+
+    /// The bytes of the cluster drawn at `column` of `row`; empty at the end
+    /// of the row when the column lies past it.
+    pub(super) fn cluster_at(&self, text: &str, row: usize, column: usize) -> Range<usize> {
+        let Some(line) = self.rows.get(row) else {
+            return text.len()..text.len();
+        };
+        let mut at = 0;
+        for cluster in clusters(text, line.range()) {
+            at += cluster.width_at(at);
+            if at > column {
+                return cluster.start..cluster.end();
+            }
+        }
+        line.range().end..line.range().end
+    }
+}
+
+fn width(text: &str, range: Range<usize>) -> usize {
+    clusters(text, range).fold(0, |column, cluster| column + cluster.width_at(column))
+}
+
+/// The word, run of spaces or single symbol around `offset`.
+pub(super) fn word_around(text: &str, offset: usize) -> Range<usize> {
+    let class = |c: char| match c {
+        '\n' => 0,
+        c if c.is_whitespace() => 1,
+        c if c.is_alphanumeric() || c == '_' => 2,
+        _ => 3,
+    };
+    let Some(here) = text[offset..].chars().next().map(class) else {
+        return offset..offset;
+    };
+    if matches!(here, 0 | 3) {
+        let cluster = clusters(text, offset..text.len()).next();
+        return offset..cluster.map_or(offset, |cluster| cluster.end());
+    }
+    let start = text[..offset]
+        .char_indices()
+        .rev()
+        .take_while(|&(_, c)| class(c) == here)
+        .last()
+        .map_or(offset, |(index, _)| index);
+    let end = text[offset..]
+        .char_indices()
+        .find(|&(_, c)| class(c) != here)
+        .map_or(text.len(), |(index, _)| offset + index);
+    start..end
+}
+
+/// The source line around `offset`, without its line feed.
+pub(super) fn line_around(text: &str, offset: usize) -> Range<usize> {
+    let start = text[..offset].rfind('\n').map_or(0, |index| index + 1);
+    let end = text[offset..]
+        .find('\n')
+        .map_or(text.len(), |index| offset + index);
+    start..end
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn rows(text: &str, columns: usize) -> Vec<&str> {
+        Lines::new(text, columns, Wrap::Word)
+            .rows
+            .iter()
+            .map(|line| &text[line.range()])
+            .collect()
+    }
+
+    #[test]
+    fn words_move_whole_and_the_break_takes_its_spaces() {
+        assert_eq!(rows("alpha beta  gamma", 6), ["alpha", "beta", "gamma"]);
+        assert_eq!(rows("alpha beta", 10), ["alpha beta"]);
+        assert_eq!(rows("ab cdefgh", 5), ["ab", "cdefg", "h"]);
+        assert_eq!(rows("", 5), [""]);
+        assert_eq!(rows("a\r\n\nb", 5), ["a", "", "b"]);
+    }
+
+    #[test]
+    fn indentation_stays_with_its_word() {
+        assert_eq!(rows("    abcdef", 6), ["    ab", "cdef"]);
+        assert_eq!(rows("  ab cd", 5), ["  ab", "cd"]);
+    }
+
+    #[test]
+    fn wide_text_breaks_anywhere_but_around_punctuation() {
+        assert_eq!(rows("hello 你好世界", 10), ["hello 你好", "世界"]);
+        assert_eq!(rows("你好世界。", 8), ["你好世", "界。"]);
+        assert_eq!(rows("你好（世界）", 7), ["你好", "（世", "界）"]);
+        assert_eq!(rows("你", 1), ["你"]);
+    }
+
+    #[test]
+    fn joined_and_marked_clusters_stay_whole() {
+        let family = "👨‍👩‍👧";
+        assert_eq!(
+            rows(&format!("a{family}b"), 3),
+            [&format!("a{family}"), "b"]
+        );
+        assert_eq!(rows("e\u{301}e\u{301}e", 2), ["e\u{301}e\u{301}", "e"]);
+    }
+
+    #[test]
+    fn truncation_reserves_a_column_for_the_ellipsis() {
+        let lines = Lines::new("你好世界\nok", 6, Wrap::Truncate);
+        assert_eq!(&"你好世界"[lines.rows[0].range()], "你好");
+        assert_eq!((lines.rows[0].width, lines.rows[0].cut), (5, true));
+        assert!(!lines.rows[1].cut);
+    }
+
+    #[test]
+    fn offsets_and_positions_round_trip() {
+        let text = "one 二三 four\nfive\tsix";
+        for columns in 1..24 {
+            let lines = Lines::new(text, columns, Wrap::Word);
+            for (row, line) in lines.rows.iter().enumerate() {
+                for cluster in clusters(text, line.range()) {
+                    assert_eq!(lines.row_of(cluster.start), row);
+                    let column = lines.column_of(text, cluster.start);
+                    assert_eq!(
+                        lines.cluster_at(text, row, column),
+                        cluster.start..cluster.end(),
+                        "columns {columns}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn styles_follow_their_bytes() {
+        let mut spans = Spans::new();
+        spans.push("ab", Style::new().bold());
+        spans.push("cd", Style::new());
+        let text = Text::from(spans).dim();
+        let pieces: Vec<_> = text.styles(1..4).collect();
+        assert_eq!(
+            pieces,
+            [
+                (1..2, Style::new().bold().dim()),
+                (2..4, Style::new().dim())
+            ]
+        );
+    }
+
+    #[test]
+    fn words_and_lines_expand_around_an_offset() {
+        let text = "let foo_bar = 1;\nnext";
+        assert_eq!(&text[word_around(text, 6)], "foo_bar");
+        assert_eq!(&text[word_around(text, 12)], "=");
+        assert_eq!(&text[line_around(text, 6)], "let foo_bar = 1;");
+    }
+}

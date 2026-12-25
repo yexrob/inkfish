@@ -63,6 +63,8 @@ mod style;
 mod terminal;
 mod text;
 
+#[cfg(feature = "next")]
+pub mod next;
 pub mod testing;
 
 pub use app::Options;

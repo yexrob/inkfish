@@ -23,6 +23,8 @@ members = ["macros"]
 default = ["tokio", "macros"]
 tokio = ["dep:tokio"]
 macros = ["dep:ink-rs-macros"]
+# The next core, under construction; see docs/next.md. Not covered by semver.
+next = []
 
 [dependencies]
 ink-rs-macros = { path = "macros", version = "0.1.1", optional = true }
