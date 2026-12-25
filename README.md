@@ -8,9 +8,9 @@ entry is still being written. inkfish is built around that list. You can scroll,
 search, select and copy in it while it grows, and what is finished goes to the
 terminal's own scrollback, where it stays after the app has ended.
 
-> **Status:** not released yet, and the API still changes. inkfish is the rewrite
-> of [ink-rs](https://crates.io/crates/ink-rs), a port of Ink with a different
-> API.
+> **Status:** an early alpha whose API still changes, so ask for the exact
+> version: `cargo add inkfish@=0.1.0-alpha.1`. inkfish is the rewrite of
+> [ink-rs](https://crates.io/crates/ink-rs), a port of Ink with a different API.
 
 ## A chat in 50 lines
 

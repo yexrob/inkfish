@@ -1,11 +1,11 @@
 [package]
 name = "inkfish"
-version = "0.1.0"
+version = "0.1.0-alpha.1"
 edition = "2024"
 rust-version = "1.88"
 description = "A framework for terminal apps whose content streams in and grows long"
 license = "MIT OR Apache-2.0"
-repository = "https://github.com/yexrob/ink-rs"
+repository = "https://github.com/yexrob/inkfish"
 readme = "README.md"
 keywords = ["tui", "terminal", "cli", "streaming", "markdown"]
 categories = ["command-line-interface"]
