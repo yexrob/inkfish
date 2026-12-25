@@ -1,7 +1,7 @@
 # 改定位：长内容、流式终端应用的框架；两仓合一并改名
 
 - 日期：2026-12-25
-- 状态：实施中
+- 状态：部分实施
 - 提交：`5164ddb` docs: record the new direction and the core design
 - Brief：无
 
@@ -46,4 +46,4 @@ Claude 读了三个仓库和外部同类项目后给出的判断：
 
 ## 结果
 
-第 1 步完成，竖切成立，见 [082](082-vertical-slice.md)。第 2 步取消。第 3 至 4 步没有开始；新名字等用户选。
+第 1 步完成，竖切成立，见 [082](082-vertical-slice.md)。第 2 步取消。第 3 步完成：旧内核删掉、只留一个 crate，见 [088](088-one-core.md)；eink-rs 有用的部分搬了进来，见 [087](087-components.md)；改名 `inkfish`，见 [091](091-name-inkfish.md)。第 4 步没有开始，要另行请示。

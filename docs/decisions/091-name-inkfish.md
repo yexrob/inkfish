@@ -1,8 +1,8 @@
 # 新名字：inkfish
 
 - 日期：2026-12-25
-- 状态：实施中
-- 提交：见「结果」
+- 状态：已实施
+- 提交：`958b814` refactor!: rename the crate to inkfish
 - Brief：无
 
 ## 背景
@@ -34,3 +34,5 @@ Claude 定怎么改：
 主 agent 自己改，一次提交，跑完整测试。
 
 ## 结果
+
+`958b814`。带全部特性和不带特性的完整测试、各特性和 Windows 目标的 clippy、文档都通过。没有做的：GitHub 仓库改名和跟着换的 `repository`，在 crates.io 发布。两样都要另行请示。
