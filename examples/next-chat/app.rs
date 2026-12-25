@@ -182,30 +182,44 @@ fn footer(cx: &mut Scope, props: &Footer) -> Element {
             });
         });
     };
+    let look_for = move |field: Field| {
+        list.search(field.text.as_str());
+        query.set(Some(field));
+    };
+    let end_search = move || {
+        list.search("");
+        query.set(None);
+    };
     let on_key = move |key: &KeyPress| {
-        if navigate(key, list, screen) {
+        if navigate(key, list) {
             return Handled::Yes;
         }
-        if key.is("ctrl+f") {
+        if key.is("ctrl+o") {
+            end_search();
+            screen.set_mode(match screen.mode() {
+                Mode::Inline => Mode::Fullscreen,
+                Mode::Fullscreen => Mode::Inline,
+            });
+        } else if key.is("ctrl+f") {
             // The terminal can search its own history; this searches ours.
             screen.set_mode(Mode::Fullscreen);
             query.set(Some(Field::default()));
         } else if let Some(mut field) = query.get() {
             if key.is("esc") {
-                list.search("");
-                query.set(None);
+                end_search();
             } else if key.is("enter") || key.is("up") {
                 list.previous_match();
             } else if key.is("down") {
                 list.next_match();
             } else if field.key(key) {
-                list.search(field.text.as_str());
-                query.set(Some(field));
+                look_for(field);
             } else {
                 return Handled::No;
             }
         } else if key.is("enter") {
             send();
+        } else if key.is("alt+enter") {
+            draft.update(|draft| draft.insert("\n"));
         } else if key.is("esc") {
             list.clear_selection();
         } else {
@@ -214,6 +228,18 @@ fn footer(cx: &mut Scope, props: &Footer) -> Element {
                 return Handled::No;
             }
             draft.set(field);
+        }
+        Handled::Yes
+    };
+
+    let on_paste = move |text: &str| {
+        match query.get() {
+            // Queries are one line.
+            Some(mut field) => {
+                field.insert(text.lines().next().unwrap_or_default());
+                look_for(field);
+            }
+            None => draft.update(|draft| draft.insert(text)),
         }
         Handled::Yes
     };
@@ -231,6 +257,7 @@ fn footer(cx: &mut Scope, props: &Footer) -> Element {
         .rigid()
         .focus(true)
         .on_key(on_key)
+        .on_paste(on_paste)
         .child(
             View::row()
                 .border(BorderStyle::Round, Style::new().dim())
@@ -243,13 +270,8 @@ fn footer(cx: &mut Scope, props: &Footer) -> Element {
         .into()
 }
 
-fn navigate(key: &KeyPress, list: ListHandle, screen: Screen) -> bool {
-    if key.is("ctrl+o") {
-        screen.set_mode(match screen.mode() {
-            Mode::Inline => Mode::Fullscreen,
-            Mode::Fullscreen => Mode::Inline,
-        });
-    } else if key.is("pageup") {
+fn navigate(key: &KeyPress, list: ListHandle) -> bool {
+    if key.is("pageup") {
         list.scroll_pages(-1.0);
     } else if key.is("pagedown") {
         list.scroll_pages(1.0);

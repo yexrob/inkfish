@@ -1,7 +1,7 @@
 use ink_rs::next::{KeyPress, Text};
 use unicode_segmentation::UnicodeSegmentation;
 
-/// A line of text being edited.
+/// Text being edited.
 #[derive(Clone, Default)]
 pub struct Field {
     pub text: String,
@@ -16,11 +16,7 @@ impl Field {
         let after = self.text[self.cursor..].graphemes(true).next();
         let (before, after) = (before.map_or(0, str::len), after.map_or(0, str::len));
         if let Some(text) = key.text() {
-            self.text.insert_str(self.cursor, text);
-            self.cursor += text.len();
-        } else if key.is("alt+enter") {
-            self.text.insert(self.cursor, '\n');
-            self.cursor += 1;
+            self.insert(text);
         } else if key.is("backspace") {
             self.cursor -= before;
             self.text.drain(self.cursor..self.cursor + before);
@@ -41,6 +37,11 @@ impl Field {
             return false;
         }
         true
+    }
+
+    pub fn insert(&mut self, text: &str) {
+        self.text.insert_str(self.cursor, text);
+        self.cursor += text.len();
     }
 
     pub fn show(&self, placeholder: &str) -> Text {
