@@ -106,6 +106,10 @@ name = "next-chat"
 required-features = ["next"]
 
 [[example]]
+name = "next-image"
+required-features = ["next", "image"]
+
+[[example]]
 name = "render-throttle"
 required-features = ["macros"]
 

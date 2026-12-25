@@ -9,12 +9,13 @@
 ## 层次
 
 ```
- components   View Text List、component(fn, props)       element.rs style.rs event.rs
+ components   View Text Image List、component(fn, props) element.rs style.rs event.rs
  runtime      组件、hooks、按 key 比对、effect           tree.rs hooks.rs state.rs track.rs
  feed         Feed<T>：带稳定 id 和版本号的条目序列      feed.rs
  list         锚点、开窗、按需挂载、选择、搜索、封存     list.rs select.rs search.rs seal.rs
  layout       taffy；每个列表条目是一棵独立的布局树      tree.rs list.rs
  text         断行、偏移与坐标互换                       text.rs
+ image        图片：解码、探测终端、按尺寸缓存、发送     image/
  paint        可见部分 → Buffer                          paint.rs cell.rs
  screen       Buffer → 字节；历史区；inline 与全屏       screen.rs
  app          单步推进：输入 → 提交 → 绘制               app.rs
@@ -106,6 +107,20 @@ inline 时搜索和复制的请求照办，滚动的请求丢弃，历史由终�
 
 底部活动区要擦掉重画，而终端自己也在重排，程序得算准旧帧现在占几行。inline 因此等尺寸停住 300 ms 才画，画前再读一次尺寸；全屏用绝对位置，马上画。这一段的依据、实测和仍会留下残影的情形见 [083](decisions/083-inline-resize.md)。
 
+## 图片
+
+`Picture` 是编码过的图（PNG、JPEG、WebP、GIF 首帧），建的时候只读文件头；`Image` 把它显示出来，不放大，按宽高上限和可用空间等比缩小。解码在 feature `image` 里，不开就没有这两个类型。依据与取舍见 [086](decisions/086-images.md)。
+
+终端怎么显示是问出来的，不看环境变量：第一次有图时发一组查询，最后跟一个所有终端都会答的设备属性查询，它的回答到了就不再等，最多等 1 秒。
+
+- 支持 kitty 图形协议和占位符的（kitty、Ghostty、Rex、herdr）：发 PNG，格子里放占位符。占位符就是文字，所以滚动、裁剪、写进历史、被终端折行都和文字一样处理。
+- 其他终端：每格一个 `▀`，上下两种颜色。
+- 少于 256 色，或图坏了：显示 `[说明文字]`。
+
+图片在后台线程解码，按显示尺寸缩放后缓存，合计上限 128 MB，先丢最久没用到的。尺寸变了、新图没好之前，用相差不到一倍的旧图顶着，再差就留白。写进历史的图不删。inline 时，条目要等它的图都能画了才写进历史，它后面的条目跟着等；退出时还没好的当场解码。
+
+主屏和备用屏的图各存各的，所以切换时先在原来的屏上删掉，到新屏重新发。tmux 里查询和数据都用透传包起来发给外层终端，需要用户开 `allow-passthrough`；没开就问不到，用半块字符。
+
 ## 事件
 
 鼠标事件从命中的最内层节点往外传，键盘事件从焦点节点往外传，处理函数返回 `Handled` 就停。`List` 内建滚轮、拖选、双击选词、三击选段。粘贴是单独的事件（`on_paste`），整段一次到达，换行统一成 `\n`（终端发的是 `\r`）。`KeyPress::is` 的键名写错时，调试构建会 panic。竖切里焦点只有一个节点，由应用设置。
@@ -126,4 +141,5 @@ inline 时搜索和复制的请求照办，滚动的请求丢弃，历史由终�
 - 不把 ZWJ 表情合成一个字形的终端，会画得比我们算的宽，那一行后面会错位。
 - `Feed` 不支持中间插入。
 - 没有内建输入框。
+- 图片不支持 Sixel 和 iTerm2 协议，不放动图。WezTerm 和 Konsole 有图形协议但没有占位符，用半块字符。
 - 复制只发 OSC 52，终端是否收下没有回音。tmux 默认不接受窗格里的程序写剪贴板，超过约 1 MB 的序列会被丢掉。

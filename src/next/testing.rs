@@ -78,6 +78,11 @@ impl Harness {
         }
     }
 
+    /// Whether the app is done, having been asked to exit.
+    pub fn has_ended(&mut self) -> bool {
+        matches!(self.app.step(self.now), Next::Exit)
+    }
+
     /// The rows of the last frame, without styles.
     pub fn rows(&self) -> Vec<String> {
         self.app.rows()

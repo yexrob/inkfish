@@ -299,11 +299,12 @@ impl Gallery {
         };
         let mut key = self.request(image, area, method);
         if let Some(Content::Loading) = self.renditions.get(&key).map(|it| &it.content) {
-            // The size changed, or the picture shows elsewhere.
+            // Until then, what there was before the size changed will do.
             let other = self
                 .renditions
                 .iter()
                 .filter(|(other, _)| other.picture == key.picture)
+                .filter(|(other, _)| other.grid.is_near(key.grid))
                 .filter(|(_, it)| !matches!(it.content, Content::Loading))
                 .max_by_key(|(_, it)| it.seen);
             if let Some((&other, _)) = other {
@@ -633,6 +634,66 @@ mod tests {
             let [mark, r, g, b] = id.to_be_bytes();
             assert!(mark > 0 && r == 0 && g == 0 && b > 0, "{id:x}");
         }
+    }
+
+    /// A picture the terminal has, last seen in the current frame.
+    fn shown(gallery: &mut Gallery, picture: u64, columns: u16, in_history: bool) -> Key {
+        let key = Key {
+            picture,
+            grid: Grid { columns, rows: 100 },
+            cell: (10, 20),
+        };
+        let rendition = Rendition {
+            content: Content::Loading,
+            seen: gallery.frame,
+            in_history,
+        };
+        gallery.renditions.insert(key, rendition);
+        gallery.receive(gallery.epoch, key, Some(Work::Pixels(Vec::new())));
+        key
+    }
+
+    #[test]
+    fn what_was_seen_longest_ago_makes_room() {
+        let mut gallery = gallery(ColorLevel::TrueColor);
+        // Eight megabytes each, so sixteen fit.
+        for picture in 0..20 {
+            gallery.start_frame();
+            shown(&mut gallery, picture, 105, picture == 1);
+        }
+        let mut output = Vec::new();
+        gallery.end_frame(&mut output);
+        let mut left: Vec<u64> = gallery.renditions.keys().map(|key| key.picture).collect();
+        left.sort_unstable();
+        assert_eq!(left, (5..20).collect::<Vec<_>>());
+        // Five went, and the terminal keeps the one in its history.
+        assert_eq!(String::from_utf8(output).unwrap().matches("a=d").count(), 4);
+    }
+
+    #[test]
+    fn what_is_on_the_screen_stays_however_large() {
+        let mut gallery = gallery(ColorLevel::TrueColor);
+        gallery.start_frame();
+        for picture in 0..20 {
+            shown(&mut gallery, picture, 105, false);
+        }
+        gallery.end_frame(&mut Vec::new());
+        assert_eq!(gallery.renditions.len(), 20);
+    }
+
+    #[test]
+    fn a_pause_drops_the_pictures_and_work_under_way() {
+        let mut gallery = gallery(ColorLevel::TrueColor);
+        let epoch = gallery.epoch;
+        let key = shown(&mut gallery, 1, 10, false);
+        shown(&mut gallery, 2, 10, true);
+        let mut output = Vec::new();
+        gallery.suspend(&mut output);
+        assert_eq!(String::from_utf8(output).unwrap().matches("a=d").count(), 1);
+        assert!(gallery.take_outbox().is_empty());
+        // The worker had not heard.
+        gallery.receive(epoch, key, Some(Work::Pixels(Vec::new())));
+        assert!(gallery.renditions.is_empty() && gallery.take_outbox().is_empty());
     }
 
     #[test]

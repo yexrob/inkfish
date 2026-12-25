@@ -813,6 +813,8 @@ impl App {
                 self.read_size();
                 self.fit(&mut bytes);
                 self.switch(Mode::Inline, &mut bytes);
+                // Pictures go to the screen that is on when they arrive.
+                self.present(std::mem::take(&mut bytes));
                 self.frame_inline(true, &mut bytes);
             }
             self.present(bytes);

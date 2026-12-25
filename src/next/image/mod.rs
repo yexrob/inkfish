@@ -12,6 +12,9 @@ use std::sync::Arc;
 
 use taffy::prelude::{AvailableSpace, LengthPercentageAuto, Size, TaffyZero};
 
+use super::element::Element;
+use crate::Key;
+
 pub(super) use diacritics::DIACRITICS;
 pub(super) use gallery::{Gallery, Shown};
 
@@ -125,6 +128,11 @@ impl Image {
         self
     }
 
+    /// Tells the image apart from its siblings, whatever the order.
+    pub fn key(self, key: impl Into<Key>) -> Element {
+        Element::from(self).key(key)
+    }
+
     pub(super) fn description(&self) -> &str {
         &self.alt
     }
@@ -187,6 +195,15 @@ impl Grid {
             columns: width.div_ceil(u32::from(cell.0)) as u16,
             rows: height.div_ceil(u32::from(cell.1)) as u16,
         }
+    }
+
+    /// Whether one can stand in for the other: less than twice as large.
+    fn is_near(self, other: Self) -> bool {
+        let (small, large) = (
+            self.columns.min(other.columns),
+            self.columns.max(other.columns),
+        );
+        large < 2 * small
     }
 
     fn pixels(self, cell: (u16, u16)) -> (u32, u32) {
