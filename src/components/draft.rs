@@ -117,12 +117,16 @@ impl Draft {
         self.move_to(self.cursor + text.len());
     }
 
-    /// Edits the text as [`super::Input`] does when it gets `key`. Returns
-    /// whether the key was of any use.
-    ///
+    /// Edits the text as an [`super::Input`] of several rows does when it
+    /// gets `key`, for keys that go elsewhere while a draft is on the screen.
+    /// Returns whether the key was of any use.
+    pub fn key(&mut self, key: &KeyPress) -> bool {
+        self.edit(key, Some(usize::MAX))
+    }
+
     /// `columns` is the width the text breaks at when it may have several
     /// lines, and `None` when it has only one.
-    pub fn key(&mut self, key: &KeyPress, columns: Option<usize>) -> bool {
+    pub(super) fn edit(&mut self, key: &KeyPress, columns: Option<usize>) -> bool {
         let cursor = self.cursor;
         let is = |patterns: &[&str]| patterns.iter().any(|pattern| key.is(pattern));
         if let Some(text) = key.text() {
@@ -132,14 +136,22 @@ impl Draft {
         } else if columns.is_some() && key.is("enter") && self.text[..cursor].ends_with('\\') {
             self.delete(cursor - 1);
             self.insert("\n");
-        } else if key.is("left") {
+        } else if is(&["left", "ctrl+b"]) {
             self.move_to(before(&self.text, cursor));
             return self.cursor != cursor;
-        } else if key.is("right") {
+        } else if is(&["right", "ctrl+f"]) {
             self.move_to(after(&self.text, cursor));
             return self.cursor != cursor;
-        } else if is(&["up", "down"]) {
-            return columns.is_some_and(|columns| self.climb(columns, key.is("down")));
+        } else if is(&["up", "ctrl+p"]) {
+            return columns.is_some_and(|columns| self.climb(columns, false));
+        } else if is(&["down", "ctrl+n"]) {
+            return columns.is_some_and(|columns| self.climb(columns, true));
+        } else if key.is("ctrl+home") {
+            self.move_to(0);
+            return self.cursor != cursor;
+        } else if key.is("ctrl+end") {
+            self.move_to(self.text.len());
+            return self.cursor != cursor;
         } else if is(&["ctrl+left", "alt+left", "alt+b"]) {
             self.move_to(self.word_start());
         } else if is(&["ctrl+right", "alt+right", "alt+f"]) {
@@ -150,7 +162,7 @@ impl Draft {
             self.move_to(self.line_end());
         } else if is(&["backspace", "shift+backspace"]) {
             return !self.delete(before(&self.text, cursor)).is_empty();
-        } else if key.is("delete") {
+        } else if is(&["delete", "ctrl+d"]) {
             return !self.delete(after(&self.text, cursor)).is_empty();
         } else if is(&["ctrl+w", "ctrl+backspace", "alt+backspace"]) {
             self.cut(self.word_start());
@@ -243,14 +255,24 @@ impl Draft {
         } else {
             row.checked_sub(1)
         };
-        let Some(target) = target else {
-            return false;
-        };
+        if let Some(target) = target {
+            self.go_to(&lines, target);
+        }
+        target.is_some()
+    }
+
+    /// Moves to a row, as far as there is one.
+    pub(super) fn move_to_row(&mut self, row: usize, columns: usize) {
+        let lines = Lines::new(&self.text, columns, Wrap::Word);
+        self.go_to(&lines, row.min(lines.rows.len().saturating_sub(1)));
+    }
+
+    fn go_to(&mut self, lines: &Lines, row: usize) {
+        let from = lines.row_of(self.cursor);
         let column = self.column;
-        let column = column.unwrap_or_else(|| lines.column_on(&self.text, row, self.cursor));
-        self.move_to(lines.cursor_at(&self.text, target, column));
+        let column = column.unwrap_or_else(|| lines.column_on(&self.text, from, self.cursor));
+        self.move_to(lines.cursor_at(&self.text, row, column));
         self.column = Some(column);
-        true
     }
 }
 
@@ -264,7 +286,7 @@ mod tests {
         let mut draft = Draft::from(shown.replacen('|', "", 1));
         draft.move_to(shown.find('|').expect("a cursor"));
         for name in keys.split(' ') {
-            draft.key(&key(name), Some(5));
+            draft.edit(&key(name), Some(5));
         }
         show(&draft)
     }
@@ -365,29 +387,53 @@ mod tests {
         // stops before the last character.
         assert_eq!(press("up", "abcdeabcde|"), "abcd|eabcde");
         let mut draft = Draft::from("one\ntwo");
-        assert!(!draft.clone().key(&key("down"), Some(5)));
-        assert!(draft.key(&key("up"), Some(5)));
-        assert!(!draft.key(&key("up"), Some(5)));
+        assert!(!draft.clone().key(&key("down")));
+        assert!(draft.key(&key("up")));
+        assert!(!draft.key(&key("up")));
         // One line has no rows to go to.
-        assert!(!Draft::from("one two").key(&key("up"), None));
+        assert!(!Draft::from("one two").edit(&key("up"), None));
     }
 
     #[test]
     fn lines_are_broken_only_where_there_may_be_several() {
         for name in ["shift+enter", "alt+enter", "ctrl+j"] {
             assert_eq!(press(name, "a|b"), "a\n|b");
-            assert!(!Draft::from("a").key(&key(name), None));
+            assert!(!Draft::from("a").edit(&key(name), None));
         }
         assert_eq!(press("enter", "a\\|b"), "a\n|b");
-        assert!(!Draft::from("a\\").key(&key("enter"), None));
-        assert!(!Draft::from("a").key(&key("enter"), Some(5)));
+        assert!(!Draft::from("a\\").edit(&key("enter"), None));
+        assert!(!Draft::from("a").key(&key("enter")));
     }
 
     #[test]
     fn keys_without_effect_are_left_to_others() {
-        for name in ["backspace", "delete", "left", "right", "ctrl+c", "alt+x"] {
-            assert!(!Draft::default().key(&key(name), Some(5)), "{name}");
+        for name in [
+            "backspace",
+            "delete",
+            "left",
+            "right",
+            "ctrl+b",
+            "ctrl+c",
+            "ctrl+d",
+            "ctrl+end",
+            "ctrl+f",
+            "ctrl+home",
+            "ctrl+n",
+            "ctrl+p",
+            "alt+x",
+        ] {
+            assert!(!Draft::default().key(&key(name)), "{name}");
         }
+    }
+
+    #[test]
+    fn the_keys_of_a_shell_do_the_same_as_the_arrows() {
+        assert_eq!(press("ctrl+b ctrl+b ctrl+f", "abc|"), "ab|c");
+        assert_eq!(press("ctrl+p", "one\ntw|o"), "on|e\ntwo");
+        assert_eq!(press("ctrl+n", "on|e\ntwo"), "one\ntw|o");
+        assert_eq!(press("ctrl+d", "a|bc"), "a|c");
+        assert_eq!(press("ctrl+home", "one\ntw|o"), "|one\ntwo");
+        assert_eq!(press("ctrl+end", "on|e\ntwo"), "one\ntwo|");
     }
 
     #[test]

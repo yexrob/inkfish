@@ -307,6 +307,32 @@ fn a_click_in_an_input_box_puts_the_cursor_there() {
     assert_eq!(log.draft().with(Draft::cursor), 2);
 }
 
+#[test]
+fn the_wheel_scrolls_an_input_box_with_more_than_it_shows() {
+    let log = Log::default();
+    let root = component(prompt, (log.clone(), Some(4)));
+    let mut terminal = Terminal::new(12, 6, Mode::Fullscreen, root);
+    let lines: Vec<_> = (0..12).map(|n| format!("row {n}")).collect();
+    log.draft()
+        .update(|draft| draft.set_text(&lines.join("\n")));
+    terminal.act(|| ());
+    assert_eq!(
+        terminal.rows()[..4],
+        ["> row 8   !!", "  row 9", "  row 10", "  row 11 ┃"]
+    );
+    let up = "\x1b[<64;5;2M";
+    let down = "\x1b[<65;5;2M";
+    terminal.input(up);
+    assert_eq!(terminal.row(0), "> row 5   !!");
+    // Several at once go as far as one by one.
+    terminal.input(&up.repeat(5));
+    assert_eq!(terminal.row(0), "> row 0  ┃!!");
+    assert_eq!(cursor(&terminal).1, 0);
+    terminal.input(down);
+    assert_eq!(terminal.row(0), "> row 3   !!");
+    assert_eq!(cursor(&terminal), (7, 3));
+}
+
 fn menu(cx: &mut Scope, (log, rows): &(Log, u16)) -> Element {
     let marked = cx.use_state(|| None);
     let picked = log.clone();
@@ -355,10 +381,17 @@ fn a_select_marks_and_picks() {
     assert_eq!(rows(&terminal)[0], "❯ 1. Yes                     ┃");
     terminal.input("2");
     assert_eq!(rows(&terminal)[1], "❯ 2. Always  for cargo test");
-    // The hint is part of the choice.
-    terminal.mouse(0, 20, 1, true);
-    terminal.mouse(0, 20, 1, false);
-    assert_eq!(log.take(), ["n", "y", "a", "a"]);
+    // Any place on its row is part of the choice.
+    for (x, y) in [(20, 1), (4, 0), (25, 0)] {
+        terminal.mouse(0, x, y, true);
+        terminal.mouse(0, x, y, false);
+        terminal.harness.advance(Duration::from_secs(1));
+        terminal.sync();
+    }
+    assert_eq!(log.take(), ["n", "y", "a", "a", "y", "y"]);
+    terminal.input("\x1b[F");
+    terminal.input("\r");
+    assert_eq!(log.take(), ["n"]);
     terminal.input("4");
     terminal.input("x");
     assert_eq!(log.take(), ["Text(\"4\")", "Text(\"x\")"]);
@@ -409,6 +442,9 @@ fn a_select_can_serve_an_input_box() {
     assert_eq!(terminal.rows()[..3], ["/co", "❯ /copy", ""]);
     terminal.input("\r");
     assert_eq!(terminal.rows()[..3], ["/copy", "❯ /copy", ""]);
+    // These are for the text.
+    terminal.input("\x1b[H");
+    assert_eq!(cursor(&terminal), (0, 0));
     assert!(log.take().is_empty());
 }
 

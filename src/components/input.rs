@@ -13,9 +13,20 @@ type KeyHandler = Rc<dyn Fn(&KeyPress) -> Handled>;
 /// Enter to send, Esc, and Up on the first row or Down on the last one, for
 /// instance to go through what was sent before.
 ///
-/// Besides the usual keys, it knows Ctrl+A and Ctrl+E for the ends of a line,
-/// Alt or Ctrl with the arrows, or Alt+B and Alt+F, for words, Ctrl+W, Ctrl+U,
-/// Ctrl+K and Alt+D to cut and Ctrl+Y to put back what was cut.
+/// | Keys | What they do |
+/// |---|---|
+/// | arrows, Ctrl+B, F, P, N | move by characters and rows |
+/// | Alt or Ctrl with ← →, Alt+B, Alt+F | move by words |
+/// | Home, End, Ctrl+A, Ctrl+E | go to the ends of the line |
+/// | Ctrl+Home, Ctrl+End | go to the ends of the text |
+/// | Backspace, Delete, Ctrl+D | delete a character |
+/// | Ctrl+W, Alt+D, Alt or Ctrl with Backspace or Delete | cut a word |
+/// | Ctrl+U, Ctrl+K | cut to the start or the end of the line |
+/// | Ctrl+Y | put back what was cut |
+///
+/// Moving and deleting are of no use where there is nothing that way, so in an
+/// empty box these keys do what the app wants. A key it wants at any time is
+/// for [`Self::before_key`].
 #[derive(Clone)]
 pub struct Input {
     draft: State<Draft>,
@@ -57,7 +68,8 @@ impl Input {
     }
 
     /// Lets the text have several lines, and the box grow up to `rows` rows.
-    /// What is more scrolls, with a scrollbar beside it.
+    /// What is more scrolls, with a scrollbar beside it, and the wheel moves
+    /// the cursor there.
     ///
     /// Alt+Enter, Ctrl+J, Shift+Enter in terminals that tell it from Enter,
     /// and Enter after a backslash begin a new line.
@@ -124,6 +136,7 @@ fn show(cx: &mut Scope, input: &Input) -> Element {
             .editing(editing)
     });
     let before_key = before_key.clone();
+    let wheel_pane = pane.clone();
     let on_key = move |key: &KeyPress| {
         if before_key
             .as_ref()
@@ -132,7 +145,7 @@ fn show(cx: &mut Scope, input: &Input) -> Element {
             return Handled::Yes;
         }
         let columns = rows.map(|_| pane.columns.get());
-        if draft.change(|draft| draft.key(key, columns)) {
+        if draft.change(|draft| draft.edit(key, columns)) {
             Handled::Yes
         } else {
             Handled::No
@@ -146,7 +159,15 @@ fn show(cx: &mut Scope, input: &Input) -> Element {
         Handled::Yes
     };
     let view = match rows {
-        Some(rows) => View::column().max_height(rows).scrollbar(),
+        Some(rows) => View::column()
+            .max_height(rows)
+            .scrollbar()
+            .on_wheel(move |row| {
+                // Without the focus there is no cursor to keep in sight.
+                if focus {
+                    draft.update(|draft| draft.move_to_row(row, wheel_pane.columns.get()));
+                }
+            }),
         None => View::column().max_height(1).clip(),
     };
     view.full_width()

@@ -241,6 +241,7 @@ pub struct Inset {
 pub(crate) type KeyHandler = Rc<dyn Fn(&KeyPress) -> Handled>;
 pub(crate) type PasteHandler = Rc<dyn Fn(&str) -> Handled>;
 pub(crate) type ClickHandler = Rc<dyn Fn()>;
+pub(crate) type WheelHandler = Rc<dyn Fn(usize)>;
 
 /// What a view is besides its layout and children.
 #[derive(Clone, Default)]
@@ -258,6 +259,7 @@ pub(crate) struct Look {
     pub(crate) on_key: Option<KeyHandler>,
     pub(crate) on_paste: Option<PasteHandler>,
     pub(crate) on_click: Option<ClickHandler>,
+    pub(crate) on_wheel: Option<WheelHandler>,
 }
 
 /// A box, laid out by the rules of CSS: a flexbox, or a grid.
@@ -552,6 +554,13 @@ impl View {
     /// Handles pasted text that reaches this view.
     pub fn on_paste(mut self, f: impl Fn(&str) -> Handled + 'static) -> Self {
         self.look.on_paste = Some(Rc::new(f));
+        self
+    }
+
+    /// Handles the wheel on a clipped view with more than it can show, in
+    /// fullscreen mode. `f` gets the row of the content to bring into sight.
+    pub(crate) fn on_wheel(mut self, f: impl Fn(usize) + 'static) -> Self {
+        self.look.on_wheel = Some(Rc::new(f));
         self
     }
 

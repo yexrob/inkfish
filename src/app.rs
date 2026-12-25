@@ -335,13 +335,16 @@ impl App {
             press.moved = true;
             press.list
         });
+        let (target, list) = self.target(at);
+        let node = target.map(|target| target.node);
+        if dragged.is_none() && node.is_some_and(|node| self.wheel_inside(node, rows)) {
+            return;
+        }
         // Away from any list, the wheel means the only one there is.
-        let list = dragged
-            .or_else(|| self.target(at).1)
-            .or(match *self.tree.lists {
-                [list] => Some(list),
-                _ => None,
-            });
+        let list = dragged.or(list).or(match *self.tree.lists {
+            [list] => Some(list),
+            _ => None,
+        });
         if let Some(list) = list {
             self.with_list(list, |list, _| {
                 list.scroll(rows);
@@ -350,6 +353,19 @@ impl App {
                 }
             });
         }
+    }
+
+    /// Lets a view that scrolls by itself have the wheel.
+    fn wheel_inside(&mut self, node: NodeId, rows: i32) -> bool {
+        let views: Vec<_> = self.tree.ancestors(node).collect();
+        views.into_iter().any(|view| {
+            let handler = self.tree.look(view).and_then(|look| look.on_wheel.clone());
+            let Some(handler) = handler else {
+                return false;
+            };
+            let row = self.tree.scroll_by(view, rows);
+            row.map(|row| handler(row)).is_some()
+        })
     }
 
     fn pressed(&mut self, at: (i32, i32), now: Duration) {

@@ -140,7 +140,11 @@ impl<'a> Painter<'a> {
     }
 
     fn view(&mut self, id: NodeId, look: &Look, rect: Rect, seen: Rect) {
-        if look.bg.is_some() || look.border.is_some() || look.on_click.is_some() {
+        let is_target = look.bg.is_some()
+            || look.border.is_some()
+            || look.on_click.is_some()
+            || look.on_wheel.is_some();
+        if is_target {
             self.target(id, rect, seen);
         }
         if let Some(bg) = look.bg {

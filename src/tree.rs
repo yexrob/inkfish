@@ -715,7 +715,7 @@ impl Tree {
         let wanted = self
             .find_row(view, -inside.y0, &|tree, id| tree.cursor_rows(id))
             .or_else(|| self.find_row(view, -inside.y0, &|tree, id| tree.revealed_rows(id)));
-        let bottom = self.bottom(&self.node(view).children).unwrap_or(0) - inside.y0;
+        let bottom = self.content_rows(view);
         let scroll = wanted.map_or(0, |rows| {
             let scroll = self.node(view).scroll;
             // Of more than fits, the beginning shows.
@@ -725,6 +725,24 @@ impl Tree {
         let scroll = scroll.max(0);
         self.node_mut(view).scroll = scroll;
         (scroll, bottom)
+    }
+
+    /// Moves the content of a clipped view for as long as something keeps the
+    /// row in sight that this returns. There is none if all of it shows.
+    pub(crate) fn scroll_by(&mut self, view: NodeId, rows: i32) -> Option<usize> {
+        let height = self.inside(view).height();
+        let hidden = self.content_rows(view) - height;
+        if hidden <= 0 {
+            return None;
+        }
+        let scroll = (self.node(view).scroll + rows).clamp(0, hidden);
+        self.node_mut(view).scroll = scroll;
+        let edge = if rows < 0 { 0 } else { height - 1 };
+        usize::try_from(scroll + edge).ok()
+    }
+
+    fn content_rows(&self, view: NodeId) -> i32 {
+        self.bottom(&self.node(view).children).unwrap_or(0) - self.inside(view).y0
     }
 
     /// The first rows `find` names below a node, which is at `y`. It names

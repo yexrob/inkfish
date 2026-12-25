@@ -1,7 +1,7 @@
 use std::rc::Rc;
 
 use crate::Color;
-use crate::{Element, Handled, KeyPress, State, Style, Text, View};
+use crate::{Element, Handled, Inset, KeyPress, State, Style, Text, View};
 
 /// One of the things a [`Select`] offers.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -31,8 +31,9 @@ impl<T> Choice<T> {
 /// A list to pick one thing from.
 ///
 /// The arrows, or Ctrl+P and Ctrl+N, move the mark, which goes around at the
-/// ends. Enter picks what is marked and a click what is clicked. All other
-/// keys go on to the views around it, among them Esc to close it.
+/// ends; Home and End move it there. Enter picks what is marked and a click
+/// the choice on that row. All other keys go on to the views around it, among
+/// them Esc to close it.
 #[derive(Clone)]
 pub struct Select<T> {
     marked: State<Option<T>>,
@@ -112,7 +113,8 @@ impl<T: Clone + PartialEq + 'static> Select<T> {
     }
 
     /// What the keys do here, for a view that has the focus instead: such as
-    /// the [`super::Input`] these are suggestions for.
+    /// the [`super::Input`] these are suggestions for. Home and End are left
+    /// to it.
     pub fn keys(&self) -> impl Fn(&KeyPress) -> Handled + 'static {
         let select = self.clone();
         move |key| select.key(key)
@@ -129,10 +131,6 @@ impl<T: Clone + PartialEq + 'static> Select<T> {
             self.mark(self.at().checked_sub(1).unwrap_or(last));
         } else if key.is("down") || key.is("ctrl+n") {
             self.mark((self.at() + 1) % count);
-        } else if key.is("home") {
-            self.mark(0);
-        } else if key.is("end") {
-            self.mark(last);
         } else if key.is("enter") {
             self.pick(self.at());
         } else if let Some(number) = digit.filter(|number| (1..=count.min(9)).contains(number)) {
@@ -143,11 +141,22 @@ impl<T: Clone + PartialEq + 'static> Select<T> {
         Handled::Yes
     }
 
+    /// The keys that are for the choices only when these have the focus.
+    fn focused_key(&self, key: &KeyPress) -> Handled {
+        let at = match self.choices.len().checked_sub(1) {
+            Some(_) if key.is("home") => 0,
+            Some(last) if key.is("end") => last,
+            _ => return self.key(key),
+        };
+        self.mark(at);
+        Handled::Yes
+    }
+
     fn row(&self, at: usize, is_marked: bool) -> [View; 2] {
         let choice = &self.choices[at];
-        let cell = |text: Text| {
+        let clickable = |view: View| {
             let select = self.clone();
-            View::row().child(text).on_click(move || select.pick(at))
+            view.on_click(move || select.pick(at))
         };
         let style = if is_marked {
             self.mark_style.clone()
@@ -162,11 +171,20 @@ impl<T: Clone + PartialEq + 'static> Select<T> {
         } else {
             mark.to_owned()
         };
-        let label = cell(Text::new(mark).style(style).rigid()).child(label);
-        [
-            label.reveal(is_marked),
-            cell(Text::new(choice.hint.clone()).dim()),
-        ]
+        // Over the whole row, also where there is no text.
+        let row = View::row().width(u16::MAX).absolute(Inset {
+            top: Some(0),
+            bottom: Some(0),
+            left: Some(0),
+            right: None,
+        });
+        let label = View::row()
+            .reveal(is_marked)
+            .child(Text::new(mark).style(style).rigid())
+            .child(label)
+            .child(clickable(row));
+        let hint = View::row().child(Text::new(choice.hint.clone()).dim());
+        [label, clickable(hint)]
     }
 }
 
@@ -175,9 +193,10 @@ impl<T: Clone + PartialEq + 'static> From<Select<T>> for Element {
         let marked = select.at();
         let rows = (0..select.choices.len()).flat_map(|at| select.row(at, at == marked));
         let grid = View::grid(2).gap_x(2).children(rows);
+        let keys = select.clone();
         let mut view = View::column()
             .focus(select.focus && !select.choices.is_empty())
-            .on_key(select.keys())
+            .on_key(move |key| keys.focused_key(key))
             .clip()
             .child(grid);
         if let Some(rows) = select.rows {

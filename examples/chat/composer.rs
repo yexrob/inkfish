@@ -275,7 +275,7 @@ impl Desk {
         } else if chat.assistant.question().is_some() {
             // It takes the keys it knows; the rest are for the draft.
             self.draft.update(|draft| {
-                draft.key(key, None);
+                draft.key(key);
             });
         } else if key.is("enter") {
             self.send(app.clone());
