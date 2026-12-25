@@ -80,7 +80,11 @@ const CASES: &[Case] = &[
         keys_then_line,
         check_value,
     ),
-    Case::new("an error comes back from the app", keys, check_error),
+    Case::new(
+        "an error comes back from the app in fullscreen",
+        keys_fullscreen,
+        check_error,
+    ),
     Case::new(
         "a panic gives the terminal back before it is reported",
         keys_fullscreen,

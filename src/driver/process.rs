@@ -212,13 +212,12 @@ impl Terminal for ProcessTerminal {
     }
 
     fn restore(&mut self, bytes: &[u8]) {
-        if let Err(error) = stdin::restore(&self.input, false) {
-            self.input.failure.lock().unwrap().record(error);
-        }
-        self.state
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .restore(Some(bytes));
+        give_back(&self.input, false, || {
+            self.state
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .restore(Some(bytes));
+        });
     }
 
     fn take_error(&mut self) -> Option<io::Error> {
@@ -244,6 +243,25 @@ impl Terminal for ProcessTerminal {
     }
 }
 
+/// Gives back the mode of the input, and the screen with `screen`.
+fn give_back(input: &Arc<stdin::Target>, emergency: bool, screen: impl FnOnce()) {
+    let give_input = || {
+        if let Err(error) = stdin::restore(input, emergency) {
+            input.failure.lock().unwrap().record(error);
+        }
+    };
+    if cfg!(windows) {
+        // ConPTY passes the end of mouse reports on to the terminal only
+        // while the input is still in VT mode.
+        screen();
+        give_input();
+    } else {
+        // Writing blocks on a terminal that somebody has paused.
+        give_input();
+        screen();
+    }
+}
+
 struct Entry {
     input: Arc<stdin::Target>,
     state: Arc<Mutex<RestoreState>>,
@@ -254,21 +272,20 @@ struct Entry {
 
 impl Entry {
     fn restore(&self, emergency: bool) {
-        if let Err(error) = stdin::restore(&self.input, emergency) {
-            self.input.failure.lock().unwrap().record(error);
-        }
-        // The panic hook may interrupt an operation holding RestoreState.
-        // Do not deadlock on re-entry; raw mode has been released above.
-        if emergency && thread::panicking() {
-            if let Ok(mut state) = self.state.try_lock() {
-                state.restore(None);
+        give_back(&self.input, emergency, || {
+            // The panic hook may interrupt an operation holding RestoreState.
+            // Do not deadlock on re-entry; raw mode is released either way.
+            if emergency && thread::panicking() {
+                if let Ok(mut state) = self.state.try_lock() {
+                    state.restore(None);
+                }
+            } else {
+                self.state
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner())
+                    .restore(None);
             }
-        } else {
-            self.state
-                .lock()
-                .unwrap_or_else(|error| error.into_inner())
-                .restore(None);
-        }
+        });
     }
 }
 
