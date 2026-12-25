@@ -12,6 +12,10 @@ terminal's own scrollback, where it stays after the app has ended.
 > version: `cargo add inkfish@=0.1.0-alpha.1`. inkfish is the rewrite of
 > [ink-rs](https://crates.io/crates/ink-rs), a port of Ink with a different API.
 
+![A search jumps to question 12345 of 50,000. Then a command writes its output while the reader scrolls up in it, and the answer after it is drawn as Markdown while it arrives.](docs/media/long.gif)
+
+This is [`examples/chat`](examples/chat) with a scripted assistant.
+
 ## A chat in 50 lines
 
 ```rust,no_run
@@ -86,6 +90,8 @@ without cloning.
 - Fullscreen shows the whole list, with a scrollbar and the mouse.
 - `Screen::set_mode` changes between the two at any time.
 
+![The chat starts below the prompt of a shell. After it has ended, the conversation is still there and the shell goes on below it.](docs/media/inline.gif)
+
 **Text that keeps its source**
 
 - Copying gives the source and not the cells on the screen: no line breaks where
@@ -143,7 +149,7 @@ The public API has no types of other crates in it.
 cargo run --example stream -- cargo test
 
 # A scripted coding agent: streamed answers, commands that ask first, patches,
-# a menu of commands, search. Starts with 100,000 lines.
+# a menu of commands, search. Starts with 100,000 entries.
 cargo run --release --example chat --features markdown,highlight -- --history 100000
 
 # Pictures in the scrollback.

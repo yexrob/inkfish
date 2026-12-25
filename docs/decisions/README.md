@@ -135,4 +135,4 @@
 | [091](091-name-inkfish.md) | 2026-12-25 | 新名字：inkfish | 已实施 |
 | [092](092-release-0-1-0-alpha-1.md) | 2026-12-25 | 发布 inkfish 0.1.0-alpha.1，GitHub 仓库改名 | 已实施 |
 | [093](093-next-becomes-main.md) | 2026-12-25 | 新代码成为 main | 已实施 |
-| [094](094-readme-recordings.md) | 2026-12-25 | README 的动图 | 实施中 |
+| [094](094-readme-recordings.md) | 2026-12-25 | README 的动图 | 已实施 |
