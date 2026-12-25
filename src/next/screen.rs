@@ -1,10 +1,11 @@
 //! The terminal as the app sees it, and the bytes that draw a frame on it.
 
 use std::cell::{Cell as StdCell, RefCell};
+use std::rc::Rc;
 
 use super::cell::{Buffer, Cell, Pool};
-use super::state;
-use super::tree::NodeId;
+use super::state::{self, Store};
+use super::track::Watched;
 use crate::ColorLevel;
 
 /// How the interface is shown.
@@ -20,7 +21,6 @@ pub enum Mode {
 pub(super) struct ScreenState {
     size: StdCell<(u16, u16)>,
     mode: StdCell<Mode>,
-    subscribers: RefCell<Vec<NodeId>>,
     copied: RefCell<Vec<String>>,
 }
 
@@ -29,20 +29,8 @@ impl ScreenState {
         Self {
             size: StdCell::new(size),
             mode: StdCell::new(mode),
-            subscribers: RefCell::default(),
             copied: RefCell::default(),
         }
-    }
-
-    pub(super) fn subscribe(&self, node: NodeId) {
-        let mut subscribers = self.subscribers.borrow_mut();
-        if !subscribers.contains(&node) {
-            subscribers.push(node);
-        }
-    }
-
-    pub(super) fn take_subscribers(&self) -> Vec<NodeId> {
-        self.subscribers.take()
     }
 
     pub(super) fn size(&self) -> (u16, u16) {
@@ -70,19 +58,27 @@ impl ScreenState {
     }
 }
 
-/// The terminal. `Copy`, for use on the UI thread.
+/// The terminal. `Copy`, for use on the UI thread. Components that read the
+/// size or the mode while rendering render again when it changes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Screen(pub(super) u64);
 
 impl Screen {
     /// Columns and rows.
     pub fn size(self) -> (u16, u16) {
-        state::find(self.0).map_or((0, 0), |store| store.screen.size())
+        self.read().map_or((0, 0), |store| store.screen.size())
     }
 
     /// How the interface is shown now.
     pub fn mode(self) -> Mode {
-        state::find(self.0).map_or(Mode::Inline, |store| store.screen.mode())
+        self.read()
+            .map_or(Mode::Inline, |store| store.screen.mode())
+    }
+
+    fn read(self) -> Option<Rc<Store>> {
+        let store = state::find(self.0)?;
+        store.readers.read(Watched::Screen);
+        Some(store)
     }
 
     /// Shows the same interface inline or fullscreen. Items that became final

@@ -202,6 +202,7 @@ pub(super) type ClickHandler = Rc<dyn Fn()>;
 #[derive(Clone, Default)]
 pub(super) struct Look {
     pub(super) border: Option<(BorderStyle, Style)>,
+    pub(super) bar: Option<(char, Style)>,
     pub(super) bg: Option<Color>,
     pub(super) clip: bool,
     pub(super) focus: bool,
@@ -377,7 +378,20 @@ impl View {
             top: cells(1),
             bottom: cells(1),
         };
+        self.look.bar = None;
         self.look.border = Some((border, style));
+        self
+    }
+
+    /// Draws `glyph` down the left edge, in a column of its own. Replaces a
+    /// border.
+    pub fn bar(mut self, glyph: char, style: Style) -> Self {
+        self.layout.border = Rect {
+            left: cells(1),
+            ..Rect::zero()
+        };
+        self.look.border = None;
+        self.look.bar = Some((glyph, style));
         self
     }
 

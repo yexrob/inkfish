@@ -92,6 +92,11 @@ impl<'a> Painter<'a> {
             self.buffer.clear(seen);
             self.buffer.fill(seen, bg);
         }
+        if let Some((glyph, style)) = &look.bar {
+            for y in seen.y0..seen.y1 {
+                self.glyph((rect.x0, y), *glyph, style, seen);
+            }
+        }
         let Some((border, style)) = &look.border else {
             return;
         };

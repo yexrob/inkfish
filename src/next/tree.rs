@@ -18,7 +18,7 @@ use super::state::Store;
 use super::text::{Lines, Shape, Text};
 use crate::Key;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(super) struct NodeId {
     index: u32,
     generation: u32,
@@ -340,8 +340,8 @@ impl Tree {
         };
         node.dirty = false;
         let component = node.component.clone();
-        let mut cx = Scope::new(store, id, std::mem::take(&mut node.hooks));
-        let element = component.render(&mut cx);
+        let mut cx = Scope::new(store.clone(), std::mem::take(&mut node.hooks));
+        let element = store.readers.render(id, || component.render(&mut cx));
         let (hooks, pending) = cx.finish();
         if let Kind::Component(node) = &mut self.node_mut(id).kind {
             node.hooks = hooks;
@@ -406,6 +406,7 @@ impl Tree {
         slot.generation = slot.generation.wrapping_add(1);
         let mut node = slot.node.take().expect("mounted node");
         self.free.push(id.index);
+        self.store.readers.forget(id);
         if let Some(layout) = node.layout {
             self.taffy.remove(layout).expect("known node");
         }
@@ -436,10 +437,16 @@ impl Tree {
                 if self.get(id).is_none() {
                     continue;
                 }
-                if let Kind::Component(node) = &mut self.node_mut(id).kind
-                    && !std::mem::replace(&mut node.dirty, true)
-                {
-                    dirty.push((self.depth(id), id));
+                match &mut self.node_mut(id).kind {
+                    Kind::Component(node) if !node.dirty => {
+                        node.dirty = true;
+                        dirty.push((self.depth(id), id));
+                    }
+                    Kind::List(Some(list)) => {
+                        list.outdate();
+                        self.store.mark_stale();
+                    }
+                    _ => {}
                 }
             }
             if dirty.is_empty() && self.effects.is_empty() {
@@ -696,12 +703,7 @@ impl TextNode {
 
 /// The selectable texts of an element that is not mounted, in tree order.
 /// Its components render once, without effects.
-pub(super) fn loose_texts(
-    store: &Rc<Store>,
-    owner: NodeId,
-    element: Element,
-    output: &mut Vec<Text>,
-) {
+pub(super) fn loose_texts(store: &Rc<Store>, element: Element, output: &mut Vec<Text>) {
     match element.content {
         Content::Empty | Content::List(_) => {}
         Content::Text(text) => {
@@ -711,18 +713,18 @@ pub(super) fn loose_texts(
         }
         Content::Fragment(children) => {
             for child in children {
-                loose_texts(store, owner, child, output);
+                loose_texts(store, child, output);
             }
         }
         Content::View(view) => {
             for child in view.children {
-                loose_texts(store, owner, child, output);
+                loose_texts(store, child, output);
             }
         }
         Content::Component(component) => {
-            let mut cx = Scope::new(store.clone(), owner, Vec::new());
+            let mut cx = Scope::new(store.clone(), Vec::new());
             let element = component.render(&mut cx);
-            loose_texts(store, owner, element, output);
+            loose_texts(store, element, output);
         }
     }
 }

@@ -15,10 +15,11 @@ mod state;
 mod style;
 pub mod testing;
 mod text;
+mod track;
 mod tree;
 
-pub use app::Options;
 pub use crate::driver::next::run;
+pub use app::Options;
 pub use element::{Align, Element, Inset, Justify, View, component};
 pub use event::{Code, Handled, KeyPress};
 pub use feed::{Feed, ItemId};

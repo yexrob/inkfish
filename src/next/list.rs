@@ -136,7 +136,6 @@ enum Request {
 pub(super) struct ListShared {
     requests: Vec<Request>,
     info: ListInfo,
-    subscribers: Vec<NodeId>,
 }
 
 /// Controls a [`List`]. `Copy`, with the rules of [`super::State`].
@@ -211,22 +210,14 @@ impl ListHandle {
         self.request(Request::ClearSelection);
     }
 
-    /// Where the list stands, for use in handlers. Components read it with
-    /// [`super::Scope::use_list_info`].
+    /// Where the list stands: whether it follows its end, what is selected
+    /// and how a search goes. Components that read it while rendering render
+    /// again when it changes.
     pub fn info(self) -> ListInfo {
         self.0
             .resolve()
-            .map(|slot| slot.value.borrow().info.clone())
+            .map(|slot| slot.read().value.borrow().info.clone())
             .unwrap_or_default()
-    }
-
-    pub(super) fn subscribe(self, node: NodeId) -> ListInfo {
-        let slot = self.0.expect();
-        let mut shared = slot.value.borrow_mut();
-        if !shared.subscribers.contains(&node) {
-            shared.subscribers.push(node);
-        }
-        shared.info.clone()
     }
 
     fn publish(self, info: ListInfo) {
@@ -236,10 +227,7 @@ impl ListHandle {
         let mut shared = slot.value.borrow_mut();
         if shared.info != info {
             shared.info = info;
-            // Those still mounted subscribe again when they render.
-            for node in std::mem::take(&mut shared.subscribers) {
-                slot.store.mark_dirty(node);
-            }
+            slot.changed();
         }
     }
 }
@@ -339,8 +327,14 @@ impl ListNode {
 
     pub(super) fn update(&mut self, spec: Rc<List>) {
         self.replaced |= self.spec.source.identity() != spec.source.identity();
-        self.epoch += 1;
         self.spec = spec;
+        self.outdate();
+    }
+
+    /// Has every item render again: something its render function read
+    /// changed.
+    pub(super) fn outdate(&mut self) {
+        self.epoch += 1;
     }
 
     pub(super) fn gap(&self) -> u16 {
@@ -374,15 +368,20 @@ impl ListNode {
     /// Mounts the item at `index`, or renders it again if it changed.
     fn mount(&mut self, tree: &mut Tree, me: NodeId, index: usize) -> i64 {
         let meta = self.spec.source.meta(index);
+        let store = tree.store.clone();
+        let render = || {
+            let source = &self.spec.source;
+            store.readers.render(me, || source.render(index))
+        };
         match self.items.get_mut(&meta.id) {
             Some(item) if (item.version, item.epoch) == (meta.version, self.epoch) => {}
             Some(item) => {
-                tree.update_item(item.root, self.spec.source.render(index));
+                tree.update_item(item.root, render());
                 item.version = meta.version;
                 item.epoch = self.epoch;
             }
             None => {
-                let root = tree.mount_item(me, self.spec.source.render(index));
+                let root = tree.mount_item(me, render());
                 self.items.insert(
                     meta.id,
                     Item {
@@ -994,7 +993,7 @@ impl ListNode {
     }
 
     /// Searches a bit further.
-    pub(super) fn search_step(&mut self, tree: &mut Tree, me: NodeId) {
+    pub(super) fn search_step(&mut self, tree: &mut Tree) {
         if !self.is_searching() {
             return;
         }
@@ -1005,7 +1004,7 @@ impl ListNode {
         let store = tree.store.clone();
         let found = search.step(&*source, |index| {
             let mut texts: Vec<Text> = Vec::new();
-            loose_texts(&store, me, source.render(index), &mut texts);
+            loose_texts(&store, source.render(index), &mut texts);
             texts
         });
         if found.is_some() {

@@ -4,10 +4,9 @@ use std::any::Any;
 use std::rc::Rc;
 
 use super::feed::{Feed, Items};
-use super::list::{ListHandle, ListInfo, ListShared};
+use super::list::{ListHandle, ListShared};
 use super::screen::Screen;
 use super::state::{Lease, State, Store};
-use super::tree::NodeId;
 use crate::AppHandle;
 
 type Held = Box<dyn Any>;
@@ -49,16 +48,14 @@ impl Hook {
 /// loops: a hook finds its value by its position.
 pub struct Scope {
     store: Rc<Store>,
-    node: NodeId,
     hooks: Vec<Hook>,
     at: usize,
 }
 
 impl Scope {
-    pub(super) fn new(store: Rc<Store>, node: NodeId, hooks: Vec<Hook>) -> Self {
+    pub(super) fn new(store: Rc<Store>, hooks: Vec<Hook>) -> Self {
         Self {
             store,
-            node,
             hooks,
             at: 0,
         }
@@ -89,7 +86,7 @@ impl Scope {
         wrap: impl FnOnce(&Lease<T>) -> H,
     ) -> H {
         if self.at == self.hooks.len() {
-            let lease = self.store.allocate(self.node, init());
+            let lease = self.store.allocate(init());
             self.hooks.push(Hook::Slot(Box::new(lease)));
         }
         let lease = match &self.hooks[self.at] {
@@ -127,12 +124,6 @@ impl Scope {
     /// [`super::List::handle`].
     pub fn use_list(&mut self) -> ListHandle {
         self.slot(ListShared::default, |lease| ListHandle(lease.handle))
-    }
-
-    /// Where a list stands: whether it follows its end, what is selected and
-    /// how a search goes. Renders this component again when that changes.
-    pub fn use_list_info(&mut self, list: ListHandle) -> ListInfo {
-        list.subscribe(self.node)
     }
 
     /// Computes `f` again only when `deps` changes.
@@ -198,7 +189,6 @@ impl Scope {
 
     /// The terminal: its size, the presentation mode and the clipboard.
     pub fn use_screen(&mut self) -> Screen {
-        self.store.screen.subscribe(self.node);
         Screen(self.store.id)
     }
 }

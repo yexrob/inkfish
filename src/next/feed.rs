@@ -5,7 +5,7 @@ use std::collections::VecDeque;
 use std::rc::Rc;
 
 use super::element::Element;
-use super::state::{Handle, Resolved};
+use super::state::Handle;
 
 /// Names an item for as long as its feed lives.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -104,9 +104,10 @@ impl<T> PartialEq for Feed<T> {
 
 impl<T: 'static> Feed<T> {
     fn change<R>(self, f: impl FnOnce(RefMut<'_, Items<T>>) -> R) -> Option<R> {
-        let Resolved { store, value, .. } = self.0.resolve()?;
-        store.mark_stale();
-        Some(f(value.borrow_mut()))
+        let slot = self.0.resolve()?;
+        slot.store.mark_stale();
+        slot.changed();
+        Some(f(slot.value.borrow_mut()))
     }
 
     /// Appends an item that may still change.
@@ -176,7 +177,7 @@ impl<T: 'static> Feed<T> {
 
     /// Reads an item. Returns `None` when it is gone.
     pub fn with<R>(self, id: ItemId, f: impl FnOnce(&T) -> R) -> Option<R> {
-        let slot = self.0.resolve()?;
+        let slot = self.0.resolve()?.read();
         let items = slot.value.borrow();
         let index = items.position(id.0).ok()?;
         Some(f(&items.items[index].value))
@@ -184,7 +185,7 @@ impl<T: 'static> Feed<T> {
 
     /// How many items there are.
     pub fn len(self) -> usize {
-        self.0.expect().value.borrow().len()
+        self.0.expect().read().value.borrow().len()
     }
 
     /// Whether there are no items.

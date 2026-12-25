@@ -164,6 +164,8 @@ impl Drop for Mounted {
     }
 }
 
+// Components take their whole props.
+#[allow(clippy::ptr_arg)]
 fn message(cx: &mut Scope, text: &String) -> Element {
     cx.use_effect((), Mounted::new);
     text.clone().into()
@@ -564,4 +566,54 @@ fn small_updates_add_up_to_the_whole_screen() {
             );
         }
     }
+}
+
+#[derive(Clone)]
+struct Shared {
+    renders: Rc<Cell<usize>>,
+    color: Rc<Cell<Option<State<&'static str>>>>,
+}
+
+impl PartialEq for Shared {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+#[test]
+fn whoever_reads_a_value_shows_it_changed() {
+    fn owner(cx: &mut Scope, props: &Shared) -> Element {
+        props.renders.set(props.renders.get() + 1);
+        let color = cx.use_state(|| "red");
+        props.color.set(Some(color));
+        let feed = cx.use_feed(|| ["one", "two"]);
+        let screen = cx.use_screen();
+        View::column()
+            .grow()
+            .child(List::new(feed, move |item: &&str| {
+                Text::new(format!("{item} is {}", color.get()))
+            }))
+            .child(component(reader, (color, feed, screen)))
+            .into()
+    }
+    fn reader(_: &mut Scope, props: &(State<&'static str>, Feed<&'static str>, Screen)) -> Element {
+        let (color, feed, screen) = *props;
+        let (color, count, mode) = (color.get(), feed.len(), screen.mode());
+        Text::new(format!("{count} are {color}, {mode:?}")).into()
+    }
+
+    let shared = Shared {
+        renders: Rc::default(),
+        color: Rc::default(),
+    };
+    let mut terminal = Terminal::new(30, 6, Mode::Fullscreen, component(owner, shared.clone()));
+    assert_eq!(terminal.row(0), "one is red");
+    assert_eq!(terminal.row(5), "2 are red, Fullscreen");
+    let color = shared.color.get().unwrap();
+    terminal.act(|| color.set("blue"));
+    assert_eq!(terminal.row(0), "one is blue");
+    assert_eq!(terminal.row(1), "two is blue");
+    assert_eq!(terminal.row(5), "2 are blue, Fullscreen");
+    // It passes the value on without reading it.
+    assert_eq!(shared.renders.get(), 1);
 }

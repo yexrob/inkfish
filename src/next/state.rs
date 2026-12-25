@@ -10,6 +10,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use super::screen::{Mode, ScreenState};
+use super::track::{Readers, Watched};
 use super::tree::NodeId;
 use crate::runtime::UpdateQueue;
 
@@ -27,13 +28,13 @@ pub(super) struct Store {
     /// A feed, a list request or the screen changed: layout has work even
     /// though no component does.
     stale: Cell<bool>,
+    pub(super) readers: Readers,
     pub(super) screen: ScreenState,
     pub(super) queue: Arc<UpdateQueue>,
 }
 
 struct Slot {
     generation: u32,
-    owner: NodeId,
     value: Option<Rc<dyn Any>>,
 }
 
@@ -45,6 +46,7 @@ impl Store {
             free: RefCell::default(),
             dirty: RefCell::default(),
             stale: Cell::new(true),
+            readers: Readers::default(),
             screen: ScreenState::new(mode, size),
             queue: Arc::default(),
         });
@@ -52,20 +54,19 @@ impl Store {
         store
     }
 
-    pub(super) fn mark_dirty(&self, node: NodeId) {
-        self.dirty.borrow_mut().push(node);
+    /// Has everyone who read `watched` while rendering render again.
+    pub(super) fn changed(&self, watched: Watched) {
+        self.dirty.borrow_mut().extend(self.readers.take(watched));
     }
 
     pub(super) fn mark_stale(&self) {
         self.stale.set(true);
     }
 
-    /// The size or the mode changed: lay out again and tell who asked.
+    /// The size or the mode changed: that alone asks for a layout.
     pub(super) fn screen_changed(&self) {
         self.mark_stale();
-        for node in self.screen.take_subscribers() {
-            self.mark_dirty(node);
-        }
+        self.changed(Watched::Screen);
     }
 
     pub(super) fn take_dirty(&self) -> Vec<NodeId> {
@@ -84,19 +85,17 @@ impl Store {
         self.stale.get() || self.has_dirty()
     }
 
-    pub(super) fn allocate<T: 'static>(self: &Rc<Self>, owner: NodeId, value: T) -> Lease<T> {
+    pub(super) fn allocate<T: 'static>(self: &Rc<Self>, value: T) -> Lease<T> {
         let value: Rc<dyn Any> = Rc::new(RefCell::new(value));
         let mut slots = self.slots.borrow_mut();
         let slot = self.free.borrow_mut().pop().unwrap_or_else(|| {
             slots.push(Slot {
                 generation: 0,
-                owner,
                 value: None,
             });
             slots.len() as u32 - 1
         });
         let entry = &mut slots[slot as usize];
-        entry.owner = owner;
         entry.value = Some(value);
         Lease {
             store: self.clone(),
@@ -116,6 +115,7 @@ impl Store {
             entry.value.take()
         };
         self.free.borrow_mut().push(slot);
+        self.readers.take(Watched::Slot(slot));
         // The value's own Drop may use other handles.
         drop(value);
     }
@@ -175,25 +175,39 @@ impl<T> fmt::Debug for Handle<T> {
 
 pub(super) struct Resolved<T> {
     pub(super) store: Rc<Store>,
-    pub(super) owner: NodeId,
+    slot: u32,
     pub(super) value: Rc<RefCell<T>>,
+}
+
+impl<T> Resolved<T> {
+    /// Notes that the value is read: a render that does so runs again when
+    /// the value changes.
+    pub(super) fn read(self) -> Self {
+        self.store.readers.read(Watched::Slot(self.slot));
+        self
+    }
+
+    /// Tells the readers that the value changed.
+    pub(super) fn changed(&self) {
+        self.store.changed(Watched::Slot(self.slot));
+    }
 }
 
 impl<T: 'static> Handle<T> {
     pub(super) fn resolve(self) -> Option<Resolved<T>> {
         let store = find(self.store)?;
-        let (owner, value) = {
+        let value = {
             let slots = store.slots.borrow();
             let slot = slots.get(self.slot as usize)?;
             if slot.generation != self.generation {
                 return None;
             }
-            (slot.owner, slot.value.clone()?)
+            slot.value.clone()?
         };
         let value = value.downcast().expect("slot type");
         Some(Resolved {
             store,
-            owner,
+            slot: self.slot,
             value,
         })
     }
@@ -204,7 +218,8 @@ impl<T: 'static> Handle<T> {
     }
 }
 
-/// A value owned by a component. Writing it renders the component again.
+/// A value owned by a component. Writing it renders every component that read
+/// it while rendering, wherever the handle was passed.
 ///
 /// The handle is `Copy` and `Send`, so a background thread can carry it into
 /// [`crate::AppHandle::update`]; reads and writes happen on the UI thread.
@@ -228,7 +243,7 @@ impl<T> PartialEq for State<T> {
 impl<T: 'static> State<T> {
     /// Reads the value in place.
     pub fn with<R>(self, f: impl FnOnce(&T) -> R) -> R {
-        f(&self.0.expect().value.borrow())
+        f(&self.0.expect().read().value.borrow())
     }
 
     /// Copies the value out.
@@ -248,7 +263,7 @@ impl<T: 'static> State<T> {
     pub fn update(self, f: impl FnOnce(&mut T)) {
         if let Some(slot) = self.0.resolve() {
             f(&mut slot.value.borrow_mut());
-            slot.store.mark_dirty(slot.owner);
+            slot.changed();
         }
     }
 }

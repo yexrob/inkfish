@@ -376,7 +376,7 @@ impl App {
             return Next::Exit;
         }
         self.scroll_at_edge(now);
-        self.each_list(|list, tree, id| list.search_step(tree, id));
+        self.each_list(|list, tree, _| list.search_step(tree));
         let interval = Duration::from_secs(1) / self.options.max_fps.max(1);
         let due = self.framed_at.map_or(now, |last| last + interval);
         if self.store.has_work() && !self.suspended && due <= now {
