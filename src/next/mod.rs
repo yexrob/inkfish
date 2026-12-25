@@ -32,6 +32,8 @@ mod workshop;
 pub use crate::driver::next::run;
 pub use app::Options;
 pub use components::{Choice, Draft, Input, Select, Spinner};
+#[cfg(feature = "markdown")]
+pub use components::{Markdown, MarkdownTheme};
 pub use element::{Align, Element, Inset, Justify, View, component};
 pub use event::{Code, Handled, KeyPress};
 pub use feed::{Feed, ItemId};

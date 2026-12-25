@@ -29,10 +29,13 @@ next = []
 image = ["dep:image"]
 # Colors for source code in the next core.
 highlight = ["dep:syntect", "dep:two-face"]
+# Markdown in the next core.
+markdown = ["dep:pulldown-cmark"]
 
 [dependencies]
 image = { version = "0.25", optional = true, default-features = false, features = ["png", "jpeg", "gif", "webp"] }
 ink-rs-macros = { path = "macros", version = "0.1.1", optional = true }
+pulldown-cmark = { version = "0.13", optional = true, default-features = false }
 tokio = { version = "1.54", optional = true, default-features = false, features = ["rt", "sync", "time"] }
 syntect = { version = "5.3", optional = true, default-features = false, features = ["parsing", "regex-fancy"] }
 two-face = { version = "0.5", optional = true, default-features = false, features = ["syntect-fancy"] }
@@ -207,3 +210,14 @@ required-features = ["next"]
 [[test]]
 name = "next_components"
 required-features = ["next"]
+
+[[test]]
+name = "next_markdown"
+required-features = ["next", "markdown"]
+
+# Without this the tests spend most of their time preparing grammars.
+[profile.dev.package]
+fancy-regex.opt-level = 2
+regex-automata.opt-level = 2
+regex-syntax.opt-level = 2
+syntect.opt-level = 2
