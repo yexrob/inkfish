@@ -3,7 +3,6 @@
 use unicode_segmentation::UnicodeSegmentation;
 
 use crate::app::Entry;
-use crate::markdown;
 
 pub enum Event {
     Say(String),
@@ -67,6 +66,9 @@ written: a line that wraps on the screen is **one** line on the clipboard.
 Try `ctrl+o` in the middle of an answer to move it to the other screen.
 ";
 
+/// Everything there is to say.
+pub const ANSWERS: [&str; 3] = [PLAN, FIX, SHORT];
+
 /// What happens in a turn, each step after a pause in milliseconds.
 pub fn answer(turn: usize) -> Vec<(u64, Event)> {
     if turn % 2 == 1 {
@@ -103,14 +105,7 @@ pub fn history(entries: usize) -> Vec<Entry> {
             break;
         }
         history.push(Entry::User(format!("Question {}", turn + 1)));
-        for text in [PLAN, FIX, SHORT] {
-            let mut rest = text;
-            while let Some(at) = markdown::next_block(rest) {
-                history.push(Entry::Answer(rest[..at].to_owned()));
-                rest = &rest[at..];
-            }
-            history.push(Entry::Answer(rest.to_owned()));
-        }
+        history.extend(ANSWERS.map(|text| Entry::Answer(text.into())));
     }
     history
 }

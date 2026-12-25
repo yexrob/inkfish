@@ -23,6 +23,7 @@ use std::time::{Duration, Instant};
 use app::Entry;
 use ink_rs::next::testing::Harness;
 use ink_rs::next::{Element, Feed, List, ListHandle, Mode, Options, Scope, View, component};
+use markdown::Document;
 
 const LINES: usize = 100_000;
 /// Fewer than there are screens to scroll through.
@@ -55,9 +56,9 @@ fn conversation() -> Vec<Entry> {
     let mut entries = Vec::new();
     let mut lines = 0;
     while lines < LINES {
-        let more = script::history(1);
-        lines += more.iter().map(lines_of).sum::<usize>();
-        entries.extend(more);
+        entries.extend(script::history(1));
+        let answers = script::ANSWERS.map(|answer| answer.lines().count());
+        lines += 1 + answers.iter().sum::<usize>();
         let output: Vec<String> = (0..30)
             .map(|n| format!("test case_{n:02} ... ok"))
             .collect();
@@ -68,14 +69,6 @@ fn conversation() -> Vec<Entry> {
         });
     }
     entries
-}
-
-fn lines_of(entry: &Entry) -> usize {
-    match entry {
-        Entry::User(text) | Entry::Answer(text) => text.lines().count(),
-        Entry::Command { output, .. } => output.lines().count() + 1,
-        Entry::Stopped => 1,
-    }
 }
 
 /// Time this thread ran for. Unlike the time on the wall it leaves out the
@@ -141,18 +134,23 @@ fn main() {
     list.to_end();
     harness.advance(Duration::from_millis(17));
     let text = "The width comes from the *grapheme*, not from `chars`. 汉字 take two. ";
-    let chunks: Vec<char> = text.chars().collect();
-    let mut open = feed.push(Entry::Answer(String::new()));
+    let chars: Vec<char> = text.chars().collect();
+    let mut open = feed.push(Entry::Answer(Document::default()));
     let write = |frame: usize| {
         // A paragraph of 400 chunks, then the next one.
         if frame % 400 == 399 {
             feed.seal(open);
-            open = feed.push(Entry::Answer(String::new()));
+            open = feed.push(Entry::Answer(Document::default()));
         }
+        let chunk: String = chars
+            .iter()
+            .cycle()
+            .skip(frame * 4 % chars.len())
+            .take(4)
+            .collect();
         feed.update(open, |entry| {
-            if let Entry::Answer(source) = entry {
-                let start = source.chars().count() % chunks.len();
-                source.extend(chunks.iter().cycle().skip(start).take(4));
+            if let Entry::Answer(answer) = entry {
+                answer.push(&chunk);
             }
         });
     };

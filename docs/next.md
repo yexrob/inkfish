@@ -12,7 +12,7 @@
  components   View Text List、component(fn, props)       element.rs style.rs event.rs
  runtime      组件、hooks、按 key 比对、effect           tree.rs hooks.rs state.rs track.rs
  feed         Feed<T>：带稳定 id 和版本号的条目序列      feed.rs
- list         锚点、开窗、按需挂载、选择、搜索           list.rs select.rs search.rs
+ list         锚点、开窗、按需挂载、选择、搜索、封存     list.rs select.rs search.rs seal.rs
  layout       taffy；每个列表条目是一棵独立的布局树      tree.rs list.rs
  text         断行、偏移与坐标互换                       text.rs
  paint        可见部分 → Buffer                          paint.rs cell.rs
@@ -96,6 +96,8 @@ inline 时搜索和复制的请求照办，滚动的请求丢弃，历史由终�
 - **inline**：从头起连续已封存的条目按当前宽度画一次，写进终端自己的历史区，此后不再碰。只写进历史、从没上过屏的条目不运行 effect。剩下的条目和其余界面在底部重画；高过屏幕时只显示底部若干行，封存时整条写进历史，不重复也不残缺。
 - **全屏**：在备用屏上显示整个列表。
 
+条目还在写的时候，前面已定的部分也能先进历史，长回答因此可以边写边往回翻。`View::sealed(n)` 说前 `n` 个子元素不会再变，`Text::sealed(bytes)` 说前面这些字节不会再变（按整行算）。列表按树序找到最低的已定位置，把它以上的行整行写进历史，照当时的样子，包括旁边的边框和标记；在这些行旁边或上面、之后还会变的东西，历史里留的是写入那一刻的样子。位置按树记，不按行记，所以改宽度、切换全屏之后都能接着写。全屏时这些标记不起作用。依据见 [085](decisions/085-sealed-parts.md)。
+
 `Screen::set_mode` 在运行中切换。从 inline 进全屏前先擦掉底部活动区；回来时补写离开期间封存的条目，再画活动区。每个条目只进一次历史，由列表记住写到哪一条。
 
 启动时已有很长会话的，inline 只写最后约 `history_rows` 行。`List::omitted(|count| …)` 画一条说明，写在这些行的上面。省略多少条要写的时候才知道，所以由列表来画，不交给应用。
@@ -123,6 +125,5 @@ inline 时搜索和复制的请求照办，滚动的请求丢弃，历史由终�
 - 全屏时放 `List` 的列要写 `.grow()`，否则列表只有内容那么高。
 - 不把 ZWJ 表情合成一个字形的终端，会画得比我们算的宽，那一行后面会错位。
 - `Feed` 不支持中间插入。
-- 一个条目只能整条封存。应用要把一条长回答拆成多个条目，才能边输出边写进历史。迁移 bingo 之前要先定这一点。
 - 没有内建输入框。
 - 复制只发 OSC 52，终端是否收下没有回音。tmux 默认不接受窗格里的程序写剪贴板，超过约 1 MB 的序列会被丢掉。

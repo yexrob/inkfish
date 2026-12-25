@@ -1,6 +1,8 @@
 //! Markdown as elements.
 
-use ink_rs::next::{Element, Spans, Style, Text, View, Wrap};
+use std::rc::Rc;
+
+use ink_rs::next::{Element, Scope, Spans, Style, Text, View, Wrap, component};
 use ink_rs::{Color, text_width};
 use pulldown_cmark::{CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
 
@@ -11,9 +13,49 @@ fn parser(source: &str) -> Parser<'_> {
     )
 }
 
+/// Markdown that arrives in pieces.
+#[derive(Default)]
+pub struct Document {
+    /// Blocks that later text cannot change any more. Each is parsed once.
+    complete: Vec<Rc<str>>,
+    /// What follows them.
+    rest: String,
+}
+
+impl Document {
+    pub fn push(&mut self, text: &str) {
+        self.rest.push_str(text);
+        while let Some(at) = next_block(&self.rest) {
+            let rest = self.rest.split_off(at);
+            let block = std::mem::replace(&mut self.rest, rest);
+            self.complete.push(block.into());
+        }
+    }
+
+    pub fn show(&self) -> View {
+        fn block(_: &mut Scope, source: &Rc<str>) -> Element {
+            render(source).into()
+        }
+        let complete = self.complete.iter().cloned();
+        View::column()
+            .gap(1)
+            .children(complete.map(|source| component(block, source)))
+            .child(render(&self.rest))
+            .sealed(self.complete.len())
+    }
+}
+
+impl From<&str> for Document {
+    fn from(source: &str) -> Self {
+        let mut document = Self::default();
+        document.push(source);
+        document
+    }
+}
+
 /// Where the second block of `source` starts. Text added at the end cannot
 /// change the first one any more.
-pub fn next_block(source: &str) -> Option<usize> {
+fn next_block(source: &str) -> Option<usize> {
     // What a line is depends on all of it: `|` may become a table's next row.
     let source = &source[..source.rfind('\n')? + 1];
     let mut depth = 0;
@@ -34,7 +76,7 @@ pub fn next_block(source: &str) -> Option<usize> {
     None
 }
 
-pub fn render(source: &str) -> View {
+fn render(source: &str) -> View {
     View::column()
         .gap(1)
         .children(Reader(parser(source)).blocks())

@@ -9,7 +9,7 @@ use ink_rs::next::{
 use ink_rs::{BorderStyle, Color};
 
 use crate::field::Field;
-use crate::markdown;
+use crate::markdown::Document;
 use crate::script::{self, Event};
 
 /// Rows of the draft on screen.
@@ -21,8 +21,7 @@ const COPY_LIMIT: usize = 700_000;
 /// One entry of the conversation.
 pub enum Entry {
     User(String),
-    /// One block of Markdown.
-    Answer(String),
+    Answer(Document),
     Command {
         line: String,
         output: String,
@@ -81,10 +80,7 @@ pub fn entry(entry: &Entry) -> Element {
             .padding_x(1)
             .child(Text::new(text.as_str()).bold())
             .into(),
-        Entry::Answer(source) => View::column()
-            .padding_x(2)
-            .child(markdown::render(source))
-            .into(),
+        Entry::Answer(answer) => View::column().padding_x(2).child(answer.show()).into(),
         Entry::Command { line, output } => {
             let mut title = Spans::new();
             title.push("$ ", Style::new().fg(Color::Green));
@@ -93,7 +89,7 @@ pub fn entry(entry: &Entry) -> Element {
                 View::column()
                     .bar('│', Style::new().dim())
                     .padding_x(1)
-                    .child(Text::new(output.as_str()).dim())
+                    .child(Text::new(output.as_str()).dim().sealed(output.len()))
             });
             View::column()
                 .padding_x(2)
@@ -140,26 +136,17 @@ impl Writer {
     }
 
     fn say(self, chunk: &str) {
-        let more = self.write(|entry| {
-            let Entry::Answer(source) = entry else {
-                return Some(chunk.to_owned());
+        let is_written = self.write(|entry| {
+            let Entry::Answer(answer) = entry else {
+                return false;
             };
-            source.push_str(chunk);
-            markdown::next_block(source).map(|at| source.split_off(at))
+            answer.push(chunk);
+            true
         });
-        // Blocks before the last one are complete: seal them, so that they
-        // are neither parsed nor laid out again.
-        match more {
-            Some(None) => {}
-            Some(Some(rest)) => {
-                self.finish();
-                self.say(&rest);
-            }
-            None => {
-                let entry = self.feed.push(Entry::Answer(String::new()));
-                self.open.set(Some(entry));
-                self.say(chunk);
-            }
+        if is_written != Some(true) {
+            self.finish();
+            let entry = self.feed.push(Entry::Answer(chunk.into()));
+            self.open.set(Some(entry));
         }
     }
 
