@@ -10,7 +10,7 @@ use unicode_segmentation::UnicodeSegmentation;
 
 use crate::Color;
 use crate::cell::Rect;
-use crate::gutter::{self, Gutter, Patch, PatchError};
+use crate::gutter::{Gutter, Patch, PatchError};
 use crate::highlight::Code;
 use crate::style::Style;
 use crate::width::grapheme_width;
@@ -246,7 +246,7 @@ impl Text {
         if !self.gaps.is_empty() {
             // For the lines a patch adds, the signs tell enough.
             let plain = |run: &Run| Run {
-                style: gutter::beside_code(&run.style),
+                style: crate::gutter::beside_code(&run.style),
                 ..*run
             };
             self.runs = self.runs.iter().map(plain).collect();

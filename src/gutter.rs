@@ -149,6 +149,7 @@ impl Kind {
 
 /// The style of a line of a patch when the colors of its language show: green
 /// gives way to them.
+#[cfg(feature = "highlight")]
 pub(crate) fn beside_code(style: &Style) -> Style {
     if *style == Kind::Added.style() {
         Style::new()

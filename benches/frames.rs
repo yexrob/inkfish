@@ -2,7 +2,7 @@
 //! 100,000 lines of Markdown and command output, as in the chat example.
 //!
 //! ```sh
-//! cargo bench --bench frames --features
+//! cargo bench --bench frames --features markdown,highlight
 //! ```
 
 #[allow(dead_code)]
