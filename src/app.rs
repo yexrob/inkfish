@@ -880,7 +880,6 @@ impl App {
             self.present(bytes);
             let mut restore = Vec::new();
             self.restore(&mut restore);
-            self.terminal.set_raw_mode(false);
             self.terminal.restore(&restore);
         }
         self.tree.unmount(self.tree.root);
