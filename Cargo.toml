@@ -48,27 +48,27 @@ vt100 = "0.16"
 rustix = { version = "1", features = ["time"] }
 
 [[example]]
-name = "next-chat"
+name = "chat"
 required-features = ["markdown", "highlight"]
 
 [[example]]
-name = "next-image"
+name = "pictures"
 required-features = ["image"]
 
 [[test]]
-name = "next_image"
+name = "pictures"
 required-features = ["image"]
 
 [[test]]
-name = "next_markdown"
+name = "markdown"
 required-features = ["markdown", "highlight"]
 
 [[test]]
-name = "next_pty"
+name = "pty"
 harness = false
 required-features = ["markdown", "highlight"]
 
 [[bench]]
-name = "next_frames"
+name = "frames"
 harness = false
 required-features = ["markdown", "highlight"]

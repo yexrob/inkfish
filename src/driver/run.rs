@@ -7,9 +7,9 @@ use std::time::{Duration, Instant};
 use super::process::{ProcessTerminal, Registration};
 use super::{Message, Sender, environment, sys};
 use crate::ColorLevel;
+use crate::app::{App, Next};
 use crate::handle::ExitResult;
-use crate::next::app::{App, Next};
-use crate::next::{Element, Options};
+use crate::{Element, Options};
 
 enum End {
     Exit,

@@ -27,7 +27,7 @@
    | `Static`、`Transform`、`Newline`、`Spacer` | 封存取代 `Static`；`Transform` 在带 ANSI 的字符串上改，081 已定要删 |
    | panic 覆盖页 | 新内核恢复终端后让 panic 照常展开，信息由标准库打印 |
    | 管道和 CI 里的非交互输出 | `run` 返回 `Unsupported`，由应用自己决定管道里打印什么 |
-   | context、焦点管理器、kitty 键盘参数等 | 新内核有自己的做法，或列在 [next.md](../next.md) 的「还没有」里 |
+   | context、焦点管理器、kitty 键盘参数等 | 新内核有自己的做法，或列在 [design.md](../design.md) 的「还没有」里 |
 
 5. **检验驱动的测试搬过来，检验旧内核的随它删。** `tests/pty.rs` 里与驱动有关的改用新内核重写，并进新的终端测试：子进程借用终端、Ctrl+Z 与 `fg`、没有作业控制时的 Ctrl+Z、应用自己处理 SIGTERM、带错误和带值退出、panic 之后终端恢复、整屏重画在 Windows 上不留残帧、退出后输入模式复原。解析器和驱动自己的单元测试原样留下。
 6. **文档：** `docs/design.md`（旧内核的架构）和 `docs/ink-tests.md` 删除，`docs/next.md` 改名为 `docs/design.md`。README 按新定位重写。旧的决策记录是历史，不改。

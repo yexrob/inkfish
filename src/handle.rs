@@ -29,7 +29,7 @@ impl AppHandle {
     /// Hands the terminal to `f` after the next step: the frame is gone, the
     /// cursor shows, and input is read by lines, as if there were no app.
     ///
-    /// `f` runs on the thread that called [`crate::next::run`], which waits
+    /// `f` runs on the thread that called [`crate::run`], which waits
     /// for it, so it should return when its child process ends. The app then
     /// takes the terminal back and draws again.
     ///
@@ -42,17 +42,17 @@ impl AppHandle {
         self.queue.request_suspension(Box::new(f))
     }
 
-    /// Ends the app; [`crate::next::run`] returns `Ok(None)`.
+    /// Ends the app; [`crate::run`] returns `Ok(None)`.
     pub fn exit(&self) {
         self.queue.request_exit(Ok(None));
     }
 
-    /// Ends the app with a value, which [`crate::next::run`] returns in a box.
+    /// Ends the app with a value, which [`crate::run`] returns in a box.
     pub fn exit_with(&self, value: impl Any + Send) {
         self.queue.request_exit(Ok(Some(Box::new(value))));
     }
 
-    /// Ends the app; [`crate::next::run`] returns [`Error::App`] with `error`,
+    /// Ends the app; [`crate::run`] returns [`Error::App`] with `error`,
     /// which may also be a string.
     pub fn exit_with_error(&self, error: impl Into<Box<dyn std::error::Error + Send + Sync>>) {
         self.queue.request_exit(Err(Error::App(error.into())));

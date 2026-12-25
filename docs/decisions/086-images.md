@@ -55,11 +55,11 @@ Konsole 回答 `OK`，然后把占位符当文字印出来。环境变量不可�
 
 ## 方案
 
-主 agent 自己写。`src/next/image/`：`mod.rs`（`Picture`、`Image`、尺寸和画法），`decode.rs`（读文件头、解码、缩放、编码），`gallery.rs`（缓存、后台任务、kitty 命令），`probe.rs`（探测），`diacritics.rs`（规范给的表）。`Store` 持有缓存，`App` 负责发送和计时，`Tree` 和 `Painter` 各多一种叶子。测试：`tests/next_image.rs` 用内存终端喂回答，看写出的字节；半块用终端模拟器读颜色。新示例 `next-image` 显示命令行给的文件，用来在真的 kitty 里看。更新 [next.md](../next.md)。
+主 agent 自己写。`src/next/image/`：`mod.rs`（`Picture`、`Image`、尺寸和画法），`decode.rs`（读文件头、解码、缩放、编码），`gallery.rs`（缓存、后台任务、kitty 命令），`probe.rs`（探测），`diacritics.rs`（规范给的表）。`Store` 持有缓存，`App` 负责发送和计时，`Tree` 和 `Painter` 各多一种叶子。测试：`tests/next_image.rs` 用内存终端喂回答，看写出的字节；半块用终端模拟器读颜色。新示例 `next-image` 显示命令行给的文件，用来在真的 kitty 里看。更新 [design.md](../design.md)。
 
 ## 结果
 
-已实施（2026-12-25）。`src/next/image/`，feature `image`，示例 `next-image`，说明在 [next.md](../next.md)。
+已实施（2026-12-25）。`src/next/image/`，feature `image`，示例 `next-image`，说明在 [design.md](../design.md)。
 
 自动测试覆盖：先发图再画占位符、半块字符、坏图、最终条目带图进历史、终端不回答、还没问完就退出、切换两块屏、tmux 透传、超出预算时的淘汰、挂起。
 
