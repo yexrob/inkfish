@@ -61,8 +61,8 @@ The rules are in [UAX #11](https://www.unicode.org/reports/tr11/). 中文与 Eng
 ";
 
 const SHORT: &str = "\
-Yes. Select text with the mouse and it is copied as it was written: a line \
-that wraps on the screen is **one** line on the clipboard.
+Yes. In fullscreen, select text with the mouse and it is copied as it was \
+written: a line that wraps on the screen is **one** line on the clipboard.
 
 Try `ctrl+o` in the middle of an answer to move it to the other screen.
 ";

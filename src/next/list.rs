@@ -4,6 +4,7 @@
 //! items that come into view are ever measured and nothing is estimated.
 
 use std::collections::BTreeMap;
+use std::ops::Range;
 use std::rc::Rc;
 
 use super::cell::{Buffer, Pool, Rect};
@@ -12,7 +13,7 @@ use super::feed::{Feed, FeedSource, Source};
 use super::paint::Painter;
 use super::screen::Mode;
 use super::search::{Hit, Search, SearchInfo, Toward};
-use super::select::{Point, Selection, Unit};
+use super::select::{CopyTo, Copying, Point, Selection, Unit};
 use super::state::Handle;
 use super::style::{Attrs, Style};
 use super::text::{Text, line_around, word_around};
@@ -39,6 +40,7 @@ pub struct List {
     matches: Style,
     current_match: Style,
     on_select: Option<SelectHandler>,
+    omitted: Option<Rc<dyn Fn(usize) -> Element>>,
 }
 
 pub(super) type SelectHandler = Rc<dyn Fn(&str)>;
@@ -58,15 +60,29 @@ impl List {
             handle: None,
             scrollbar: false,
             selection: Style::new().attrs(Attrs::INVERSE),
-            matches: Style::new().fg(Color::Black).bg(Color::Yellow),
-            current_match: Style::new().fg(Color::Black).bg(Color::Magenta),
+            // The lines are for terminals without color.
+            matches: Style::new().fg(Color::Black).bg(Color::Yellow).underline(),
+            current_match: Style::new()
+                .fg(Color::Black)
+                .bg(Color::Magenta)
+                .underline()
+                .bold(),
             on_select: None,
+            omitted: None,
         }
     }
 
     /// Blank rows between items.
     pub fn gap(mut self, rows: u16) -> Self {
         self.gap = rows;
+        self
+    }
+
+    /// What goes to the terminal's history in place of the items that are left
+    /// out when the app starts inline, given their number; see
+    /// [`super::Options::history_rows`].
+    pub fn omitted<E: Into<Element>>(mut self, render: impl Fn(usize) -> E + 'static) -> Self {
+        self.omitted = Some(Rc::new(move |count| render(count).into()));
         self
     }
 
@@ -112,13 +128,24 @@ impl List {
 pub struct ListInfo {
     /// The window follows the end of the feed.
     pub at_end: bool,
-    /// Some text is selected.
-    pub selection: bool,
+    /// How far a selection has got.
+    pub selection: SelectionStage,
     /// The search under way.
     pub search: Option<SearchInfo>,
-    /// Final items left out of the terminal's history when the app started,
-    /// see [`super::Options::history_rows`].
-    pub omitted: usize,
+}
+
+/// How far selecting text in a [`List`] has got.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SelectionStage {
+    /// Nothing is selected.
+    #[default]
+    None,
+    /// The button is still down.
+    Dragging,
+    /// The text is being put together, which takes a while if there is a lot.
+    Collecting,
+    /// Some text is selected, and [`List::on_select`] knows it.
+    Done,
 }
 
 enum Request {
@@ -235,7 +262,7 @@ impl ListHandle {
 /// Style laid over part of a text of an item.
 pub(super) struct Mark {
     pub(super) text: u32,
-    pub(super) range: std::ops::Range<usize>,
+    pub(super) range: Range<usize>,
     pub(super) style: Style,
 }
 
@@ -255,6 +282,7 @@ struct Item {
     width: Option<usize>,
     height: i32,
     texts: Vec<TextBox>,
+    decor: Vec<Range<i32>>,
 }
 
 /// Text to keep where it is when the width changes.
@@ -274,6 +302,29 @@ struct Visible {
     y: i32,
 }
 
+/// The button is down on the list.
+struct Held {
+    grip: Grip,
+    /// The window followed the end and nobody has moved it since.
+    follows: bool,
+}
+
+enum Grip {
+    /// Text, where a drag starts a selection.
+    Text(Option<Point>),
+    Scrollbar,
+}
+
+/// How a drag moves the window.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Pull {
+    /// By this many rows at a time: the pointer is that far outside.
+    Beyond(i32),
+    /// Up or down, the longer the faster: the pointer is at the edge of the
+    /// screen.
+    Edge(i32),
+}
+
 pub(super) struct ListNode {
     spec: Rc<List>,
     /// Rises when the element changes: every item renders again.
@@ -288,12 +339,13 @@ pub(super) struct ListNode {
     visible: Vec<Visible>,
     pin: Option<Pin>,
     rect: Rect,
+    /// Its live items are laid out in place, below the terminal's history.
+    inline: bool,
     /// The last item written to the terminal's history.
     written: Option<i64>,
-    omitted: usize,
-    /// Where a press may start a selection.
-    pressed: Option<Point>,
+    held: Option<Held>,
     selection: Option<Selection>,
+    copying: Option<Copying>,
     /// The pointer dragged the window along; the selection follows.
     following: Option<(i32, i32)>,
     search: Option<Search>,
@@ -314,10 +366,11 @@ impl ListNode {
             visible: Vec::new(),
             pin: None,
             rect: Rect::default(),
+            inline: false,
             written: None,
-            omitted: 0,
-            pressed: None,
+            held: None,
             selection: None,
+            copying: None,
             following: None,
             search: None,
             reveal: None,
@@ -391,6 +444,7 @@ impl ListNode {
                         width: None,
                         height: 0,
                         texts: Vec::new(),
+                        decor: Vec::new(),
                     },
                 );
             }
@@ -405,7 +459,8 @@ impl ListNode {
         if tree.needs_layout(item.root) || item.width != Some(self.width) {
             item.height = tree.layout(item.root, self.width, None);
             item.width = Some(self.width);
-            item.texts = tree.text_boxes(item.root);
+            let boxes = tree.text_boxes(item.root);
+            (item.texts, item.decor) = (boxes.texts, boxes.decor);
         }
         item
     }
@@ -459,6 +514,7 @@ impl ListNode {
     /// Carries out requests, places the window and mounts what it shows.
     pub(super) fn window(&mut self, tree: &mut Tree, me: NodeId, width: i32, height: i32) {
         self.check_source(tree);
+        self.inline = false;
         let bar = usize::from(self.spec.scrollbar);
         let width = (width.max(0) as usize).saturating_sub(bar);
         let resized = std::mem::replace(&mut self.width, width) != width;
@@ -469,7 +525,17 @@ impl ListNode {
         {
             self.position = Position::At { id, row };
         }
-        self.serve(tree, me);
+        // What the pointer is on stays there while the button is down.
+        if matches!(&self.held, Some(held) if matches!(held.grip, Grip::Text(_)))
+            && self.position == Position::End
+            && let Some(top) = self.visible.first()
+        {
+            self.position = Position::At {
+                id: top.id,
+                row: -top.y,
+            };
+        }
+        self.serve();
         self.reveal(tree, me);
 
         let count = self.spec.source.len();
@@ -510,9 +576,8 @@ impl ListNode {
         if let Some(handle) = self.spec.handle {
             handle.publish(ListInfo {
                 at_end: self.position == Position::End,
-                selection: self.selection.as_ref().is_some_and(|s| !s.is_empty()),
+                selection: self.selection_stage(),
                 search: self.search.as_ref().map(Search::info),
-                omitted: self.omitted,
             });
         }
     }
@@ -563,7 +628,7 @@ impl ListNode {
         Some(text.rect.y0 + lines.row_of(offset) as i32)
     }
 
-    fn serve(&mut self, tree: &mut Tree, me: NodeId) {
+    fn serve(&mut self) {
         let requests = self
             .spec
             .handle
@@ -572,6 +637,9 @@ impl ListNode {
             .unwrap_or_default();
         for request in requests {
             match request {
+                // The terminal scrolls its history itself.
+                Request::Scroll(_) | Request::Pages(_) | Request::Start | Request::End
+                    if self.inline => {}
                 Request::Scroll(rows) => self.scroll(rows),
                 Request::Pages(pages) => {
                     self.scroll(((self.height - 2).max(1) as f32 * pages) as i32);
@@ -582,19 +650,20 @@ impl ListNode {
                         self.position = Position::At { id, row: 0 };
                     }
                 }
-                Request::End => self.position = Position::End,
+                Request::End => {
+                    self.position = Position::End;
+                    if let Some(held) = &mut self.held {
+                        held.follows = true;
+                    }
+                }
                 Request::Search(query) => self.start_search(query),
                 Request::Match(toward) => {
                     if let Some(search) = &mut self.search {
                         search.want(toward);
                     }
                 }
-                Request::Copy => {
-                    if let Some(text) = self.selected_text(tree, me) {
-                        tree.store.screen.copy(text);
-                    }
-                }
-                Request::ClearSelection => self.selection = None,
+                Request::Copy => self.start_copy(CopyTo::Clipboard),
+                Request::ClearSelection => self.deselect(),
             }
         }
     }
@@ -609,6 +678,9 @@ impl ListNode {
         if let Some((id, row)) = from {
             let row = row.saturating_add(rows);
             self.position = Position::At { id, row };
+            if let Some(held) = &mut self.held {
+                held.follows = false;
+            }
         }
     }
 
@@ -617,6 +689,9 @@ impl ListNode {
     /// Mounts the items that may still change into the list's own layout.
     pub(super) fn show_live(&mut self, tree: &mut Tree, me: NodeId) {
         self.check_source(tree);
+        self.inline = true;
+        self.held = None;
+        self.serve();
         let live = self.first_live();
         self.live.clear();
         for index in live..self.spec.source.len() {
@@ -636,7 +711,7 @@ impl ListNode {
     }
 
     /// Items not in the terminal's history yet.
-    fn unwritten(&self) -> std::ops::Range<usize> {
+    fn unwritten(&self) -> Range<usize> {
         let start = self.written.map_or(0, |id| {
             let source = &self.spec.source;
             source.position(id).map_or_else(|next| next, |at| at + 1)
@@ -671,6 +746,16 @@ impl ListNode {
             .map(|id| tree.rect(id).x0)
             .sum();
         self.width = tree.rect(me).width() as usize;
+        let gap = i32::from(self.spec.gap);
+        let mut lead = if self.written.is_some() { gap } else { 0 };
+        let mut drawn = Vec::with_capacity(end - start);
+        let mut draw = |tree: &mut Tree, root, height| {
+            let mut buffer = Buffer::new(columns, (height + lead) as usize);
+            let bounds = buffer.bounds();
+            Painter::new(tree, pool, &mut buffer).root(root, (x, lead), bounds, &[]);
+            drawn.push(buffer);
+            lead = gap;
+        };
         if self.written.is_none() {
             let (first, mut rows) = (start, 0_usize);
             start = end;
@@ -678,19 +763,20 @@ impl ListNode {
                 start -= 1;
                 rows += self.extent(tree, me, start) as usize;
             }
-            self.omitted = start - first;
+            if start > first
+                && let Some(render) = &self.spec.omitted
+            {
+                let root = tree.mount_item(me, render(start - first));
+                let height = tree.layout(root, self.width, None);
+                draw(tree, root, height);
+                tree.unmount(root);
+            }
         }
-        let mut drawn = Vec::with_capacity(end - start);
         for index in start..end {
             let id = self.spec.source.meta(index).id;
-            let gap = i32::from(self.spec.gap);
-            let lead = if self.written.is_some() { gap } else { 0 };
             let item = self.measure(tree, me, index);
             let (root, height) = (item.root, item.height);
-            let mut buffer = Buffer::new(columns, (height + lead) as usize);
-            let bounds = buffer.bounds();
-            Painter::new(tree, pool, &mut buffer).root(root, (x, lead), bounds, &[]);
-            drawn.push(buffer);
+            draw(tree, root, height);
             self.written = Some(id);
         }
         let live = self.first_live();
@@ -853,14 +939,25 @@ impl ListNode {
 
     /// A press at a place on the screen; `clicks` counts quick repeats.
     pub(super) fn press(&mut self, tree: &mut Tree, x: i32, y: i32, clicks: u32) {
-        self.selection = None;
-        self.pressed = self.point_at(tree, x, y);
-        let unit = match clicks {
-            1 => return,
-            2 => Unit::Word,
-            _ => Unit::Line,
+        let mut held = Held {
+            grip: Grip::Scrollbar,
+            follows: false,
         };
-        if let Some(point) = self.pressed.take() {
+        if self.spec.scrollbar && x == self.rect.x1 - 1 {
+            self.jump(y);
+            self.held = Some(held);
+            return;
+        }
+        self.deselect();
+        let mut start = self.point_at(tree, x, y);
+        let unit = match clicks {
+            1 => None,
+            2 => Some(Unit::Word),
+            _ => Some(Unit::Line),
+        };
+        if let Some(unit) = unit
+            && let Some(point) = start.take()
+        {
             let point = self.widen(tree, point, unit);
             self.selection = Some(Selection {
                 unit,
@@ -868,23 +965,31 @@ impl ListNode {
                 head: point,
             });
         }
+        held.grip = Grip::Text(start);
+        held.follows = self.position == Position::End;
+        self.held = Some(held);
     }
 
-    /// The pointer moved with the button held.
+    /// The pointer moved with the button held, or the window under it.
     pub(super) fn extend(&mut self, tree: &mut Tree, x: i32, y: i32) {
+        let start = match &mut self.held {
+            Some(held) => match &mut held.grip {
+                Grip::Text(start) => start.take(),
+                Grip::Scrollbar => return self.jump(y),
+            },
+            None => return,
+        };
         let Some(head) = self.point_at(tree, x, y) else {
             return;
         };
-        match &self.selection {
-            Some(selection) => {
-                let unit = selection.unit;
-                let head = self.widen(tree, head, unit);
-                if let Some(selection) = &mut self.selection {
-                    selection.head = head;
-                }
-            }
+        let head = match &self.selection {
+            Some(selection) => self.widen(tree, head, selection.unit),
+            None => head,
+        };
+        match &mut self.selection {
+            Some(selection) => selection.head = head,
             None => {
-                self.selection = self.pressed.take().map(|anchor| Selection {
+                self.selection = start.map(|anchor| Selection {
                     unit: Unit::Cell,
                     anchor,
                     head,
@@ -893,80 +998,131 @@ impl ListNode {
         }
     }
 
+    /// The button went up: the selection, if there is one, is complete.
+    pub(super) fn release(&mut self) {
+        let Some(held) = self.held.take() else {
+            return;
+        };
+        if held.follows {
+            self.position = Position::End;
+        }
+        if matches!(held.grip, Grip::Text(_)) && self.spec.on_select.is_some() {
+            self.start_copy(CopyTo::Handler);
+        }
+    }
+
     pub(super) fn deselect(&mut self) {
         self.selection = None;
+        self.copying = None;
     }
 
-    /// Whether a drag to row `y` of the screen scrolls the window.
-    pub(super) fn is_at_edge(&self, y: i32) -> bool {
-        y <= self.rect.y0 || y >= self.rect.y1 - 1
-    }
-
-    /// Scrolls towards the edge the pointer is at, faster further out, and
-    /// takes the selection along.
-    pub(super) fn drag_scroll(&mut self, x: i32, y: i32) {
-        let rows = if y <= self.rect.y0 {
-            (y - self.rect.y0 - 1).max(-5)
+    fn selection_stage(&self) -> SelectionStage {
+        if self.selection.as_ref().is_none_or(Selection::is_empty) {
+            SelectionStage::None
+        } else if self.held.is_some() {
+            SelectionStage::Dragging
+        } else if self.copying.is_some() {
+            SelectionStage::Collecting
         } else {
-            (y - self.rect.y1 + 2).min(5)
-        };
-        self.scroll(rows);
+            SelectionStage::Done
+        }
+    }
+
+    /// How a drag at row `y` of the screen moves the window. The first and
+    /// the last row of the screen stand for all beyond: the pointer gets no
+    /// further.
+    pub(super) fn pull(&self, y: i32, screen: i32) -> Option<Pull> {
+        if matches!(&self.held, Some(held) if matches!(held.grip, Grip::Scrollbar)) {
+            return None;
+        }
+        let Rect { y0, y1, .. } = self.rect;
+        if y < y0 {
+            Some(Pull::Beyond((y - y0).max(-5)))
+        } else if y >= y1 {
+            Some(Pull::Beyond((y - y1 + 1).min(5)))
+        } else if y == 0 {
+            Some(Pull::Edge(-1))
+        } else if y == screen - 1 {
+            Some(Pull::Edge(1))
+        } else {
+            None
+        }
+    }
+
+    /// Takes the selection along to the pointer once the window has moved.
+    pub(super) fn follow(&mut self, x: i32, y: i32) {
         self.following = Some((x, y));
     }
 
-    /// The button went up. Returns what to call with the selected text.
-    pub(super) fn release(
+    /// Moves the window to where row `y` of the screen is on the scrollbar.
+    fn jump(&mut self, y: i32) {
+        let count = self.spec.source.len();
+        let y = (y - self.rect.y0).clamp(0, (self.height - 1).max(0));
+        self.position = if y + 1 >= self.height || count == 0 {
+            Position::End
+        } else {
+            let index = y as usize * count / self.height as usize;
+            Position::At {
+                id: self.spec.source.meta(index).id,
+                row: 0,
+            }
+        };
+    }
+
+    // Copying
+
+    fn start_copy(&mut self, to: CopyTo) {
+        let selection = self.selection.clone().filter(|s| !s.is_empty());
+        self.copying = selection.map(|selection| Copying::new(selection, to));
+    }
+
+    pub(super) fn is_copying(&self) -> bool {
+        self.copying.is_some()
+    }
+
+    /// Collects a bit more of the text to copy. Returns what to call with it
+    /// once it is complete.
+    pub(super) fn copy_step(
         &mut self,
         tree: &mut Tree,
         me: NodeId,
     ) -> Option<(SelectHandler, String)> {
-        self.pressed = None;
-        let handler = self.spec.on_select.clone()?;
-        Some((handler, self.selected_text(tree, me)?))
-    }
-
-    /// The selected text as it was written: wrapped lines are whole, and
-    /// texts below each other stand on lines of their own, with one blank line
-    /// where there were any.
-    fn selected_text(&mut self, tree: &mut Tree, me: NodeId) -> Option<String> {
-        let selection = self.selection.clone().filter(|s| !s.is_empty())?;
+        let mut copying = self.copying.take()?;
         let source = self.spec.source.clone();
-        let (first, last) = selection.items();
-        let start = source.position(first).unwrap_or_else(|next| next);
-        let end = source.position(last).map_or_else(|next| next, |at| at + 1);
-        let mut output = String::new();
-        let mut previous: Option<Rect> = None;
-        let mut top = 0;
-        for index in start..end {
+        let place = |id| source.position(id).unwrap_or_else(|next| next);
+        let end = place(copying.selection.items().1 + 1);
+        for index in place(copying.next)..end {
             let id = source.meta(index).id;
-            let mounted = self.items.contains_key(&id);
+            // Inline, a mounted item is part of the list's own layout.
+            let live = self.inline.then(|| self.items.remove(&id)).flatten();
+            let is_mounted = self.items.contains_key(&id);
             let extent = self.extent(tree, me, index);
-            for (ordinal, text) in self.items[&id].texts.iter().enumerate() {
+            let item = &self.items[&id];
+            for (ordinal, text) in item.texts.iter().enumerate() {
                 let content = tree.text(text.node).content();
-                let Some(range) = selection.slice(id, ordinal as u32, content) else {
-                    continue;
-                };
-                let rect = Rect {
-                    y0: text.rect.y0 + top,
-                    y1: text.rect.y1 + top,
-                    ..text.rect
-                };
-                output.push_str(match previous {
-                    None => "",
-                    Some(previous) if rect.y0 > previous.y1 => "\n\n",
-                    Some(previous) if rect.y0 == previous.y1 => "\n",
-                    Some(previous) if rect.x0 >= previous.x1 => " ",
-                    Some(_) => "\n",
-                });
-                output.push_str(&content[range]);
-                previous = Some(rect);
+                if let Some(range) = copying.selection.slice(id, ordinal as u32, content) {
+                    copying.push(text.rect, &item.decor, &content[range]);
+                }
             }
-            top += extent;
-            if !mounted && let Some(item) = self.items.remove(&id) {
+            if !is_mounted && let Some(item) = self.items.remove(&id) {
                 tree.unmount(item.root);
             }
+            self.items.extend(live.map(|live| (id, live)));
+            if copying.end_item(id, extent) && index + 1 < end {
+                self.copying = Some(copying);
+                return None;
+            }
         }
-        (!output.is_empty()).then_some(output)
+        tree.store.mark_stale();
+        let to = copying.to;
+        let text = Some(copying.finish()).filter(|text| !text.is_empty())?;
+        match to {
+            CopyTo::Handler => Some((self.spec.on_select.clone()?, text)),
+            CopyTo::Clipboard => {
+                tree.store.screen.copy(text);
+                None
+            }
+        }
     }
 
     // Search

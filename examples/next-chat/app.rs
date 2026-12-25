@@ -1,14 +1,22 @@
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use ink_rs::next::{
     Element, Feed, Handled, ItemId, Justify, KeyPress, List, ListHandle, ListInfo, Mode, Scope,
-    Screen, Spans, State, Style, Text, View, Wrap, component,
+    Screen, SelectionStage, Spans, State, Style, Text, View, Wrap, component,
 };
 use ink_rs::{BorderStyle, Color};
 
 use crate::field::Field;
 use crate::markdown;
 use crate::script::{self, Event};
+
+/// Rows of the draft on screen.
+const DRAFT_ROWS: u16 = 8;
+/// Terminals drop what is too much to copy at once; tmux takes one megabyte
+/// as it is sent, a third more than the text.
+const COPY_LIMIT: usize = 700_000;
 
 /// One entry of the conversation.
 pub enum Entry {
@@ -19,6 +27,8 @@ pub enum Entry {
         line: String,
         output: String,
     },
+    /// The answer above was cut short.
+    Stopped,
 }
 
 /// The conversation, preceded by `history` entries of an earlier one.
@@ -26,6 +36,29 @@ pub fn chat(cx: &mut Scope, history: &usize) -> Element {
     let feed = cx.use_feed(|| script::history(*history));
     let list = cx.use_list();
     let screen = cx.use_screen();
+    // What became of the text selected last.
+    let copied = cx.use_state(|| "");
+    let copy = move |text: &str| {
+        if text.len() > COPY_LIMIT {
+            copied.set("not copied: too long for a terminal");
+        } else {
+            screen.copy(text);
+            copied.set("sent to the clipboard");
+        }
+    };
+    let omitted = |count| {
+        let text = format!("… {count} earlier entries, ctrl+o shows them");
+        View::row().padding_x(2).child(Text::new(text).dim())
+    };
+    let footer = component(
+        footer,
+        Footer {
+            feed,
+            list,
+            screen,
+            copied,
+        },
+    );
     View::column()
         .grow()
         .gap(1)
@@ -34,9 +67,10 @@ pub fn chat(cx: &mut Scope, history: &usize) -> Element {
                 .gap(1)
                 .handle(list)
                 .scrollbar(true)
-                .on_select(move |text| screen.copy(text)),
+                .omitted(omitted)
+                .on_select(copy),
         )
-        .child(component(footer, Footer { feed, list, screen }))
+        .child(footer)
         .into()
 }
 
@@ -67,6 +101,10 @@ pub fn entry(entry: &Entry) -> Element {
                 .children(output)
                 .into()
         }
+        Entry::Stopped => View::row()
+            .padding_x(2)
+            .child(Text::new("Stopped").fg(Color::Yellow))
+            .into(),
     }
 }
 
@@ -142,15 +180,25 @@ struct Footer {
     feed: Feed<Entry>,
     list: ListHandle,
     screen: Screen,
+    copied: State<&'static str>,
 }
 
 fn footer(cx: &mut Scope, props: &Footer) -> Element {
-    let Footer { feed, list, screen } = *props;
+    let Footer {
+        feed,
+        list,
+        screen,
+        copied,
+    } = *props;
     let draft = cx.use_state(Field::default);
     // Open while there is a query to edit.
     let query = cx.use_state(|| None::<Field>);
     let turn = cx.use_state(|| 0);
-    let busy = cx.use_state(|| false);
+    // Tells the answer on its way to stop.
+    let answering = cx.use_state(|| None::<Arc<AtomicBool>>);
+    // Why the last key did nothing.
+    let notice = cx.use_state(|| "");
+    let closing = cx.use_state(|| false);
     let writer = Writer {
         feed,
         open: cx.use_state(|| None),
@@ -161,26 +209,50 @@ fn footer(cx: &mut Scope, props: &Footer) -> Element {
 
     let send = move || {
         let text = draft.with(|draft| draft.text.trim().to_owned());
-        if text.is_empty() || busy.get() {
+        if text.is_empty() {
+            return;
+        }
+        if answering.with(Option::is_some) {
+            notice.set("one answer at a time");
             return;
         }
         draft.set(Field::default());
         feed.push_sealed(Entry::User(text));
         list.to_end();
-        busy.set(true);
+        let stopped = Arc::new(AtomicBool::new(false));
+        answering.set(Some(stopped.clone()));
         let (app, script) = (app.clone(), script::answer(turn.get()));
         turn.update(|turn| *turn += 1);
         // Stands in for a model or a child process.
         std::thread::spawn(move || {
             for (pause, event) in script {
                 std::thread::sleep(Duration::from_millis(pause));
-                app.update(move || writer.take(event));
+                if stopped.load(Ordering::Relaxed) {
+                    return;
+                }
+                let stopped = stopped.clone();
+                app.update(move || {
+                    if !stopped.load(Ordering::Relaxed) {
+                        writer.take(event);
+                    }
+                });
             }
             app.update(move || {
-                writer.finish();
-                busy.set(false);
+                if !stopped.load(Ordering::Relaxed) {
+                    writer.finish();
+                    answering.set(None);
+                    notice.set("");
+                }
             });
         });
+    };
+    let stop = move || {
+        if let Some(stopped) = answering.get() {
+            stopped.store(true, Ordering::Relaxed);
+            writer.finish();
+            feed.push_sealed(Entry::Stopped);
+            answering.set(None);
+        }
     };
     let look_for = move |field: Field| {
         list.search(field.text.as_str());
@@ -191,6 +263,12 @@ fn footer(cx: &mut Scope, props: &Footer) -> Element {
         query.set(None);
     };
     let on_key = move |key: &KeyPress| {
+        notice.set("");
+        if key.is("ctrl+c") {
+            // The app ends; only the conversation stays on the screen.
+            closing.set(true);
+            return Handled::No;
+        }
         if navigate(key, list) {
             return Handled::Yes;
         }
@@ -203,7 +281,7 @@ fn footer(cx: &mut Scope, props: &Footer) -> Element {
         } else if key.is("ctrl+f") {
             // The terminal can search its own history; this searches ours.
             screen.set_mode(Mode::Fullscreen);
-            query.set(Some(Field::default()));
+            look_for(Field::default());
         } else if let Some(mut field) = query.get() {
             if key.is("esc") {
                 end_search();
@@ -221,7 +299,11 @@ fn footer(cx: &mut Scope, props: &Footer) -> Element {
         } else if key.is("alt+enter") {
             draft.update(|draft| draft.insert("\n"));
         } else if key.is("esc") {
-            list.clear_selection();
+            if list.info().selection == SelectionStage::None {
+                stop();
+            } else {
+                list.clear_selection();
+            }
         } else {
             let mut field = draft.get();
             if !field.key(key) {
@@ -244,6 +326,9 @@ fn footer(cx: &mut Scope, props: &Footer) -> Element {
         Handled::Yes
     };
 
+    if closing.get() {
+        return ().into();
+    }
     let field = match query.get() {
         Some(query) => query.show("Search the conversation"),
         None => draft.with(|draft| draft.show("Ask anything")),
@@ -262,11 +347,22 @@ fn footer(cx: &mut Scope, props: &Footer) -> Element {
             View::row()
                 .border(BorderStyle::Round, Style::new().dim())
                 .padding_x(1)
-                .child(Text::new(mark).fg(color).bold())
-                .child(View::column().grow().child(field))
-                .child(Text::new(matches(&info)).dim()),
+                .child(Text::new(mark).fg(color).bold().rigid())
+                .child(
+                    View::column()
+                        .grow()
+                        .max_height(DRAFT_ROWS)
+                        .clip()
+                        .child(field),
+                )
+                .child(Text::new(matches(&info)).dim().rigid()),
         )
-        .child(status(&info, screen.mode(), searching, busy.get()))
+        .child(status(&Status {
+            mode: screen.mode(),
+            searching,
+            answering: answering.with(Option::is_some),
+            place: place(&info, screen.mode(), notice.get(), copied.get()),
+        }))
         .into()
 }
 
@@ -298,21 +394,40 @@ fn matches(info: &ListInfo) -> String {
     }
 }
 
-fn status(info: &ListInfo, mode: Mode, searching: bool, busy: bool) -> View {
-    let state = if busy {
+/// What there is to say about the conversation as it is shown.
+fn place(info: &ListInfo, mode: Mode, notice: &'static str, copied: &'static str) -> &'static str {
+    match info.selection {
+        _ if !notice.is_empty() => notice,
+        SelectionStage::Collecting => "collecting",
+        SelectionStage::Done => copied,
+        SelectionStage::None if mode == Mode::Fullscreen && !info.at_end => {
+            "ctrl+end for the latest"
+        }
+        _ => "",
+    }
+}
+
+struct Status {
+    mode: Mode,
+    searching: bool,
+    answering: bool,
+    place: &'static str,
+}
+
+fn status(status: &Status) -> View {
+    let state = if status.answering {
         Text::new("● answering").fg(Color::Yellow)
     } else {
         Text::new("● ready").fg(Color::Green)
     };
-    let place = match mode {
-        Mode::Fullscreen if info.selection => "copied",
-        Mode::Fullscreen if !info.at_end => "ctrl+end for the latest",
-        _ => "",
+    let other = match status.mode {
+        Mode::Fullscreen => "ctrl+o inline",
+        Mode::Inline => "ctrl+o fullscreen",
     };
-    let hints = match (searching, mode) {
-        (true, _) => "↑ older  ↓ newer  esc close",
-        (_, Mode::Fullscreen) => "ctrl+o inline  ctrl+f search  ctrl+c quit",
-        (_, Mode::Inline) => "ctrl+o fullscreen  ctrl+f search  ctrl+c quit",
+    let hints = match (status.searching, status.answering) {
+        (true, _) => "↑ older  ↓ newer  esc close".to_owned(),
+        (_, true) => format!("esc stop  {other}  ctrl+f search"),
+        _ => format!("{other}  ctrl+f search  ctrl+c quit"),
     };
     View::row()
         .padding_x(2)
@@ -323,7 +438,7 @@ fn status(info: &ListInfo, mode: Mode, searching: bool, busy: bool) -> View {
                 .rigid()
                 .gap(2)
                 .child(state)
-                .child(Text::new(place).dim()),
+                .child(Text::new(status.place).dim()),
         )
         .child(Text::new(hints).dim().wrap(Wrap::Truncate))
 }

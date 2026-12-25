@@ -123,15 +123,14 @@ impl Reader<'_> {
         let width = last.map_or(1, |last| last.to_string().len() + 1);
         let rows = items.into_iter().enumerate().map(|(index, item)| {
             let marker = match start {
-                Some(start) => format!("{:>width$} ", format!("{}.", start + index as u64)),
-                None => "• ".to_owned(),
+                Some(start) => {
+                    let number = format!("{}.", start + index as u64);
+                    Text::new(format!("{number:>width$} "))
+                }
+                None => Text::new("• ").selectable(false),
             };
             View::row()
-                .child(
-                    View::row()
-                        .rigid()
-                        .child(Text::new(marker).dim().selectable(false)),
-                )
+                .child(marker.dim().rigid())
                 .child(View::column().grow().children(item))
         });
         View::column().children(rows).into()

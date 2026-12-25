@@ -6,8 +6,8 @@ use std::time::Duration;
 
 use ink_rs::next::testing::Harness;
 use ink_rs::next::{
-    Element, Feed, Handled, Inset, ItemId, List, ListHandle, Mode, Options, Scope, Screen, State,
-    Style, Text, View, component,
+    Element, Feed, Handled, Inset, ItemId, List, ListHandle, Mode, Options, Scope, Screen,
+    SelectionStage, State, Style, Text, View, component,
 };
 use ink_rs::{BorderStyle, Color};
 
@@ -185,6 +185,7 @@ fn chat(cx: &mut Scope, props: &Chat) -> Element {
         .child(
             List::new(feed, |text: &String| component(message, text.clone()))
                 .handle(list)
+                .omitted(|count| format!("{count} earlier"))
                 .on_select(move |text| copied.borrow_mut().push(text.to_owned())),
         )
         .child(View::row().rigid().child("prompt"))
@@ -283,8 +284,8 @@ fn a_selection_spans_screens_and_copies_the_source() {
     terminal.act(|| handles.list.to_start());
     let (x, y) = terminal.find("quick").unwrap();
     terminal.mouse(0, x, y, true);
-    // Hold at the bottom edge until the window has moved a few screens.
-    terminal.mouse(32, 3, 8, true);
+    // Hold below the list until the window has moved a few screens.
+    terminal.mouse(32, 3, 9, true);
     terminal.harness.advance(Duration::from_secs(1));
     terminal.sync();
     let (x, y) = terminal.find("fox").unwrap();
@@ -300,14 +301,275 @@ fn a_selection_spans_screens_and_copies_the_source() {
     assert_eq!(lines[last], format!("{last}: The quick brown fox"));
 
     let before = handles.list.info();
-    assert!(before.selection);
+    assert_eq!(before.selection, SelectionStage::Done);
     let output = terminal.act(|| handles.list.copy_selection());
     assert!(output.contains("\x1b]52;c;"));
     // It stays on the same words at another width.
     terminal.resize(50, 10);
     terminal.act(|| handles.list.copy_selection());
     terminal.act(|| handles.list.clear_selection());
-    assert!(!handles.list.info().selection);
+    assert_eq!(handles.list.info().selection, SelectionStage::None);
+}
+
+/// A list on every row of the terminal.
+fn whole_screen(cx: &mut Scope, props: &Chat) -> Element {
+    let items = props.items.clone();
+    let feed = cx.use_feed(|| items.iter().cloned().collect::<Vec<_>>());
+    let list = cx.use_list();
+    let screen = cx.use_screen();
+    *props.out.borrow_mut() = Some(Handles { feed, list, screen });
+    let copied = props.copied.clone();
+    List::new(feed, |text: &String| text.clone())
+        .handle(list)
+        .scrollbar(true)
+        .on_select(move |text| copied.borrow_mut().push(text.to_owned()))
+        .into()
+}
+
+#[test]
+fn text_at_the_edge_of_the_screen_can_be_selected_or_dragged_past() {
+    let chat = Chat::numbered(100);
+    let root = component(whole_screen, chat.clone());
+    let mut terminal = Terminal::new(20, 10, Mode::Fullscreen, root);
+    assert_eq!(terminal.row(0).trim_end_matches(['█', '│', ' ']), "item 90");
+    let shown = terminal.rows();
+    let hold = |terminal: &mut Terminal, millis| {
+        terminal.harness.advance(Duration::from_millis(millis));
+        terminal.sync();
+    };
+
+    // Along the first row for as long as it takes.
+    terminal.mouse(0, 5, 0, true);
+    terminal.mouse(32, 6, 0, true);
+    hold(&mut terminal, 2000);
+    terminal.mouse(0, 6, 0, false);
+    assert_eq!(terminal.rows(), shown);
+    assert_eq!(chat.copied.borrow_mut().pop().unwrap(), "90");
+
+    // Up to the first row and no further.
+    terminal.mouse(0, 6, 3, true);
+    terminal.mouse(32, 5, 0, true);
+    hold(&mut terminal, 200);
+    assert_eq!(terminal.rows(), shown);
+    // Resting there goes on, faster by the second.
+    hold(&mut terminal, 1000);
+    let first = |terminal: &Terminal| {
+        let row = terminal.row(0);
+        let digits = row.split(' ').nth(1).unwrap();
+        digits.parse::<i32>().unwrap()
+    };
+    let after_one = first(&terminal);
+    assert!((60..90).contains(&after_one), "{after_one}");
+    hold(&mut terminal, 1000);
+    let after_two = first(&terminal);
+    assert!(after_one - after_two > 90 - after_one, "{after_two}");
+    terminal.mouse(0, 5, 0, false);
+    let copied = chat.copied.borrow_mut().pop().unwrap();
+    assert!(
+        copied.starts_with(&format!("{after_two}\nitem ")),
+        "{copied}"
+    );
+    assert!(copied.ends_with("item 92\nitem 93"), "{copied}");
+}
+
+#[test]
+fn a_list_holds_still_under_a_pressed_button() {
+    let chat = Chat::numbered(50);
+    let (mut terminal, handles) = chat.open(20, 10, Mode::Fullscreen);
+    let feed = handles.feed;
+    let shown = terminal.rows();
+    let (x, y) = terminal.find("item 45").unwrap();
+    terminal.mouse(0, x, y, true);
+    for n in 0..5 {
+        terminal.act(|| {
+            feed.push(format!("new {n}"));
+        });
+    }
+    assert_eq!(terminal.rows(), shown);
+    terminal.mouse(32, x + 6, y + 1, true);
+    terminal.act(|| {
+        feed.push("the last".into());
+    });
+    terminal.mouse(0, x + 6, y + 1, false);
+    assert_eq!(chat.copied.borrow_mut().pop().unwrap(), "item 45\nitem 46");
+    // It goes on where it was: at the end.
+    assert_eq!(terminal.row(8), "the last");
+
+    // Turning the wheel takes the selection along, and the window stays.
+    let (x, y) = terminal.find("new 4").unwrap();
+    terminal.mouse(0, x + 4, y, true);
+    for _ in 0..4 {
+        terminal.mouse(64, x, y, true);
+    }
+    let shown = terminal.rows();
+    let first = terminal.row(usize::from(y));
+    terminal.mouse(0, x, y, false);
+    let copied = chat.copied.borrow_mut().pop().unwrap();
+    assert!(copied.starts_with(&format!("{first}\nitem ")), "{copied}");
+    assert!(copied.ends_with("new 3\nnew 4"), "{copied}");
+    assert_eq!(terminal.rows(), shown);
+}
+
+#[test]
+fn a_long_selection_is_collected_in_steps() {
+    type Stages = Rc<RefCell<Vec<SelectionStage>>>;
+
+    #[derive(Clone)]
+    struct Watch(Chat, Stages);
+    impl PartialEq for Watch {
+        fn eq(&self, _: &Self) -> bool {
+            true
+        }
+    }
+    fn stage(_: &mut Scope, props: &Watch) -> Element {
+        let handles = props.0.out.borrow().clone().unwrap();
+        let stage = handles.list.info().selection;
+        if props.1.borrow().last() != Some(&stage) {
+            props.1.borrow_mut().push(stage);
+        }
+        ().into()
+    }
+    fn root(_: &mut Scope, props: &Watch) -> Element {
+        View::column()
+            .grow()
+            .child(component(whole_screen, props.0.clone()))
+            .child(component(stage, props.clone()))
+            .into()
+    }
+    let count = 2000;
+    let chat = Chat::numbered(count);
+    let stages = Stages::default();
+    let props = Watch(chat.clone(), stages.clone());
+    let mut terminal = Terminal::new(20, 10, Mode::Fullscreen, component(root, props));
+    let handles = chat.out.borrow().clone().unwrap();
+    terminal.act(|| handles.list.to_start());
+    terminal.mouse(0, 0, 0, true);
+    terminal.mouse(32, 5, 1, true);
+    terminal.act(|| handles.list.to_end());
+    terminal.mouse(32, 18, 9, true);
+    terminal.mouse(0, 18, 9, false);
+    let copied = chat.copied.borrow_mut().pop().unwrap();
+    assert_eq!(copied.split('\n').count(), count);
+    assert!(copied.starts_with("item 0\nitem 1\n"));
+    assert!(copied.ends_with("item 1998\nitem 1999"));
+    use SelectionStage::{Collecting, Done, Dragging, None};
+    assert_eq!(*stages.borrow(), [None, Dragging, Collecting, Done]);
+}
+
+#[test]
+fn tables_are_copied_with_tabs() {
+    fn table(cx: &mut Scope, copied: &Copied) -> Element {
+        let feed = cx.use_feed(|| ["Name  Size\nfoo   12", "after"]);
+        let copied = copied.0.clone();
+        List::new(feed, |text: &&str| {
+            let mut rows: Vec<Element> = Vec::new();
+            for row in text.lines() {
+                let cells = row.split_whitespace();
+                rows.push(View::row().gap(2).children(cells).into());
+                if row.starts_with("Name") {
+                    rows.push(Text::new("──────────").selectable(false).into());
+                }
+            }
+            let mark = Text::new("- ").selectable(false);
+            let bold = View::row().gap(1).child("two").child("words");
+            rows.push(View::row().child(mark).child(bold).into());
+            View::column().children(rows)
+        })
+        .gap(1)
+        .on_select(move |text| copied.borrow_mut().push(text.to_owned()))
+        .into()
+    }
+    #[derive(Clone, Default)]
+    struct Copied(Rc<RefCell<Vec<String>>>);
+    impl PartialEq for Copied {
+        fn eq(&self, _: &Self) -> bool {
+            true
+        }
+    }
+    let copied = Copied::default();
+    let root = component(table, copied.clone());
+    let mut terminal = Terminal::new(20, 10, Mode::Fullscreen, root);
+    assert_eq!(terminal.row(0), "Name  Size");
+    terminal.mouse(0, 0, 0, true);
+    terminal.mouse(32, 19, 6, true);
+    terminal.mouse(0, 19, 6, false);
+    assert_eq!(
+        copied.0.borrow()[0],
+        "Name\tSize\nfoo\t12\ntwo words\n\nafter\ntwo words"
+    );
+}
+
+#[test]
+fn the_scrollbar_can_be_dragged() {
+    let chat = Chat::numbered(100);
+    let root = component(whole_screen, chat.clone());
+    let mut terminal = Terminal::new(20, 10, Mode::Fullscreen, root);
+    let first = |terminal: &Terminal| terminal.row(0)[..7].trim_end().to_owned();
+    terminal.mouse(0, 19, 0, true);
+    assert_eq!(first(&terminal), "item 0");
+    terminal.mouse(32, 19, 5, true);
+    assert_eq!(first(&terminal), "item 50");
+    // Off the bar, it is still what is being dragged.
+    terminal.mouse(32, 3, 2, true);
+    assert_eq!(first(&terminal), "item 20");
+    terminal.mouse(32, 3, 9, true);
+    assert_eq!(first(&terminal), "item 90");
+    terminal.mouse(0, 3, 9, false);
+    let handles = chat.out.borrow().clone().unwrap();
+    assert!(handles.list.info().at_end);
+    assert_eq!(handles.list.info().selection, SelectionStage::None);
+    assert!(chat.copied.borrow().is_empty());
+}
+
+#[test]
+fn a_clipped_view_shows_the_cursor() {
+    fn input(cx: &mut Scope, (): &()) -> Element {
+        let draft = cx.use_state(String::new);
+        let text = draft.get();
+        let cursor = text.len();
+        View::column()
+            .focus(true)
+            .on_paste(move |text| {
+                draft.update(|draft| draft.push_str(text));
+                Handled::Yes
+            })
+            .child(
+                View::column()
+                    .border(BorderStyle::Round, Style::new())
+                    .max_height(5)
+                    .clip()
+                    .child(Text::new(text).cursor(Some(cursor))),
+            )
+            .child(
+                View::row()
+                    .child("a hint that is far too long")
+                    .child(Text::new("3 of 14").rigid()),
+            )
+            .into()
+    }
+    let mut terminal = Terminal::new(20, 9, Mode::Inline, component(input, ()));
+    // Terminals send the Enter key for a line break.
+    terminal.input("\x1b[200~one\rtwo\r\nthree\x1b[201~");
+    assert_eq!(terminal.row(3), "│three             │");
+    terminal.input("\x1b[200~\nfour\nfive\x1b[201~");
+    let rows = terminal.rows();
+    assert_eq!(rows[1], "│three             │");
+    assert_eq!(rows[3], "│five              │");
+    assert_eq!(rows[4], "╰──────────────────╯");
+    assert_eq!(terminal.parser.screen().cursor_position(), (3, 5));
+    assert_eq!(&rows[5][13..], "3 of 14");
+}
+
+#[test]
+fn inline_a_list_searches_but_leaves_scrolling_to_the_terminal() {
+    let chat = Chat::numbered(50);
+    let (mut terminal, handles) = chat.open(20, 10, Mode::Inline);
+    terminal.act(|| handles.list.search("item 4"));
+    terminal.act(|| handles.list.to_start());
+    assert_eq!(handles.list.info().search.unwrap().total, 11);
+    terminal.act(|| handles.list.search(""));
+    terminal.act(|| handles.screen.set_mode(Mode::Fullscreen));
+    assert_eq!(terminal.row(8), "item 49");
 }
 
 #[test]
@@ -479,9 +741,12 @@ fn only_the_end_of_a_long_feed_is_written_at_the_start() {
     let chat = Chat::numbered(100_000);
     let (mut terminal, handles) = chat.open(20, 6, Mode::Inline);
     let transcript = terminal.transcript();
-    assert_eq!(transcript.len(), 1001);
-    assert_eq!(transcript[0], "item 99000");
-    assert_eq!(handles.list.info().omitted, 99_000);
+    assert_eq!(transcript.len(), 1002);
+    assert_eq!(transcript[..2], ["99000 earlier", "item 99000"]);
+    // It is not part of the feed.
+    terminal.act(|| handles.screen.set_mode(Mode::Fullscreen));
+    terminal.act(|| handles.list.to_start());
+    assert_eq!(terminal.row(0), "item 0");
 }
 
 #[test]

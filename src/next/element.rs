@@ -360,7 +360,8 @@ impl View {
         self
     }
 
-    /// Cuts off children at the edges.
+    /// Cuts off children at the edges, inside a border. When the terminal cursor is in a text
+    /// below, the content moves up as far as it takes to show it.
     pub fn clip(mut self) -> Self {
         self.look.clip = true;
         self.layout.min_size = Size {

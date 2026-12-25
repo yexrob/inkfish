@@ -69,6 +69,7 @@ pub struct Text {
     base: Style,
     wrap: Wrap,
     selectable: bool,
+    rigid: bool,
     cursor: Option<usize>,
 }
 
@@ -81,6 +82,7 @@ impl Text {
             base: Style::new(),
             wrap: Wrap::default(),
             selectable: true,
+            rigid: false,
             cursor: None,
         }
     }
@@ -119,6 +121,12 @@ impl Text {
         self
     }
 
+    /// Keeps the text at its full width when space is short.
+    pub fn rigid(mut self) -> Self {
+        self.rigid = true;
+        self
+    }
+
     /// Places the terminal cursor before the character at byte `offset`.
     pub fn cursor(mut self, offset: Option<usize>) -> Self {
         self.cursor = offset;
@@ -131,6 +139,10 @@ impl Text {
 
     pub(super) fn is_selectable(&self) -> bool {
         self.selectable
+    }
+
+    pub(super) fn is_rigid(&self) -> bool {
+        self.rigid
     }
 
     pub(super) fn cursor_offset(&self) -> Option<usize> {

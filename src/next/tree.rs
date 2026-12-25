@@ -2,6 +2,7 @@
 //! they are.
 
 use std::collections::HashMap;
+use std::ops::Range;
 use std::rc::Rc;
 
 use taffy::prelude::{
@@ -15,7 +16,7 @@ use super::hooks::{Hook, Scope};
 use super::list::ListNode;
 use super::screen::Mode;
 use super::state::Store;
-use super::text::{Lines, Shape, Text};
+use super::text::{Lines, Shape, Text, floor_offset};
 use crate::Key;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -36,6 +37,8 @@ pub(super) struct Node {
     pub(super) kind: Kind,
     /// Components and fragments have none; layout sees through them.
     layout: Option<taffy::NodeId>,
+    /// Rows a clipped view has moved its content up by.
+    scroll: i32,
 }
 
 pub(super) enum Kind {
@@ -67,6 +70,14 @@ pub(super) struct TextBox {
     pub(super) rect: Rect,
 }
 
+/// Where the text of a list item is.
+#[derive(Default)]
+pub(super) struct TextBoxes {
+    pub(super) texts: Vec<TextBox>,
+    /// The rows of each text that is not selectable.
+    pub(super) decor: Vec<Range<i32>>,
+}
+
 pub(super) struct Tree {
     nodes: Vec<Slot>,
     free: Vec<u32>,
@@ -79,6 +90,13 @@ pub(super) struct Tree {
     pub(super) lists: Vec<NodeId>,
     pub(super) root: NodeId,
     mode: Mode,
+}
+
+fn text_style(text: &Text) -> taffy::Style {
+    taffy::Style {
+        flex_shrink: if text.is_rigid() { 0.0 } else { 1.0 },
+        ..Default::default()
+    }
 }
 
 /// The style of a list: a flexible window in fullscreen, as tall as its live
@@ -215,6 +233,7 @@ impl Tree {
             key: None,
             kind: Kind::View(Look::default()),
             layout: None,
+            scroll: 0,
         });
         self.new_layout(id, style);
         self.reconcile(id, vec![element]);
@@ -236,6 +255,7 @@ impl Tree {
             key: element.key,
             kind: Kind::Empty,
             layout: None,
+            scroll: 0,
         });
         match element.content {
             Content::Empty => {}
@@ -254,12 +274,13 @@ impl Tree {
                 self.reconcile(id, children);
             }
             Content::Text(text) => {
+                let style = text_style(&text);
                 self.node_mut(id).kind = Kind::Text(TextNode {
                     text,
                     shape: Shape::default(),
                     ordinal: None,
                 });
-                self.new_layout(id, taffy::Style::default());
+                self.new_layout(id, style);
             }
             Content::List(list) => {
                 let style = list_style(self.mode, 0, list.gap);
@@ -303,6 +324,7 @@ impl Tree {
                 self.reconcile(id, view.children);
             }
             Content::Text(text) => {
+                self.set_style(id, text_style(&text));
                 let node = self.text_mut(id);
                 let same = node.text.same_shape(&text)
                     && node.text.is_selectable() == text.is_selectable();
@@ -566,16 +588,16 @@ impl Tree {
     }
 
     /// Numbers the selectable texts below an item and returns their places.
-    pub(super) fn text_boxes(&mut self, root: NodeId) -> Vec<TextBox> {
-        let mut boxes = Vec::new();
+    pub(super) fn text_boxes(&mut self, root: NodeId) -> TextBoxes {
+        let mut boxes = TextBoxes::default();
         self.collect_boxes(root, (0, 0), &mut boxes);
-        for (ordinal, text) in boxes.iter().enumerate() {
+        for (ordinal, text) in boxes.texts.iter().enumerate() {
             self.text_mut(text.node).ordinal = Some(ordinal as u32);
         }
         boxes
     }
 
-    fn collect_boxes(&mut self, id: NodeId, (x, y): (i32, i32), boxes: &mut Vec<TextBox>) {
+    fn collect_boxes(&mut self, id: NodeId, (x, y): (i32, i32), boxes: &mut TextBoxes) {
         for index in 0..self.node(id).children.len() {
             let child = self.node(id).children[index];
             let origin = if self.node(child).layout.is_some() {
@@ -586,16 +608,60 @@ impl Tree {
             };
             if let Kind::Text(text) = &mut self.node_mut(child).kind {
                 text.ordinal = None;
-                if text.text.is_selectable() {
-                    let rect = self.rect(child);
-                    boxes.push(TextBox {
-                        node: child,
-                        rect: Rect::sized(origin.0, origin.1, rect.width(), rect.height()),
-                    });
+                let is_selectable = text.text.is_selectable();
+                let rect = self.rect(child);
+                let rect = Rect::sized(origin.0, origin.1, rect.width(), rect.height());
+                if is_selectable {
+                    boxes.texts.push(TextBox { node: child, rect });
+                } else {
+                    boxes.decor.push(rect.y0..rect.y1);
                 }
             }
             self.collect_boxes(child, origin, boxes);
         }
+    }
+
+    /// The part of a host inside its border, relative to the host.
+    pub(super) fn inside(&self, id: NodeId) -> Rect {
+        let layout = self.node(id).layout.expect("a host has a layout node");
+        let layout = self.taffy.layout(layout).expect("known node");
+        Rect {
+            x0: layout.border.left as i32,
+            y0: layout.border.top as i32,
+            x1: (layout.size.width - layout.border.right) as i32,
+            y1: (layout.size.height - layout.border.bottom) as i32,
+        }
+    }
+
+    /// Rows to move the content of a clipped view up by so that the cursor
+    /// shows: as before, or no further than it takes.
+    pub(super) fn scroll_to_cursor(&mut self, view: NodeId) -> i32 {
+        let inside = self.inside(view);
+        let height = inside.height();
+        let cursor = self.cursor_row(view, -inside.y0);
+        let scroll = cursor.map_or(0, |(row, bottom)| {
+            let scroll = self.node(view).scroll;
+            scroll.min(row).max(row + 1 - height).min(bottom - height)
+        });
+        let scroll = scroll.max(0);
+        self.node_mut(view).scroll = scroll;
+        scroll
+    }
+
+    /// The row of the cursor below a node, and where the text it is in ends.
+    fn cursor_row(&mut self, id: NodeId, y: i32) -> Option<(i32, i32)> {
+        (0..self.node(id).children.len()).find_map(|index| {
+            let child = self.node(id).children[index];
+            let rect = self.is_host(child).then(|| self.rect(child));
+            let y = y + rect.map_or(0, |rect| rect.y0);
+            if let (Some(rect), Kind::Text(text)) = (rect, &mut self.node_mut(child).kind) {
+                let offset = text.text.cursor_offset()?;
+                let (lines, content) = text.lines(rect.width());
+                let row = lines.row_of(floor_offset(content, offset)) as i32;
+                return Some((y + row, y + rect.height()));
+            }
+            self.cursor_row(child, y)
+        })
     }
 
     pub(super) fn set_mode(&mut self, mode: Mode) {

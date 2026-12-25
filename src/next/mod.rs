@@ -24,7 +24,7 @@ pub use element::{Align, Element, Inset, Justify, View, component};
 pub use event::{Code, Handled, KeyPress};
 pub use feed::{Feed, ItemId};
 pub use hooks::Scope;
-pub use list::{List, ListHandle, ListInfo};
+pub use list::{List, ListHandle, ListInfo, SelectionStage};
 pub use screen::{Mode, Screen};
 pub use search::SearchInfo;
 pub use state::State;

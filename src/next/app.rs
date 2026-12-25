@@ -6,6 +6,7 @@ use std::time::Duration;
 use super::cell::{Buffer, Pool};
 use super::element::Element;
 use super::event::{Code, Handled, KeyPress};
+use super::list::Pull;
 use super::paint::{Painter, Target};
 use super::screen::{Mode, Output};
 use super::state::Store;
@@ -20,8 +21,11 @@ use crate::{ColorLevel, Error};
 /// A lone escape byte is the Escape key once nothing follows it this long.
 const ESCAPE_DELAY: Duration = Duration::from_millis(20);
 const DOUBLE_CLICK: Duration = Duration::from_millis(400);
-/// Between scroll steps while the pointer drags along an edge.
+/// Between scroll steps while the pointer drags outside a list.
 const DRAG_SCROLL: Duration = Duration::from_millis(50);
+/// How long the pointer is held at the edge of the screen before that scrolls.
+/// Text there can be selected too.
+const EDGE_DELAY: Duration = Duration::from_millis(300);
 const WHEEL_ROWS: i32 = 3;
 
 /// How to run an app.
@@ -62,10 +66,20 @@ struct Press {
     time: Duration,
     clicks: u32,
     moved: bool,
+    /// The button is still down.
+    held: bool,
     list: Option<NodeId>,
-    /// The pointer is held at an edge of the list: when to scroll next, and
-    /// where the pointer is.
-    scroll: Option<(Duration, (i32, i32))>,
+    drag_scroll: Option<DragScroll>,
+}
+
+/// The pointer is held where it scrolls the list.
+struct DragScroll {
+    pull: Pull,
+    /// Where the pointer is.
+    at: (i32, i32),
+    since: Duration,
+    /// When to scroll next.
+    due: Duration,
 }
 
 pub(crate) struct App {
@@ -185,6 +199,8 @@ impl App {
     }
 
     fn paste(&mut self, text: &str) {
+        // Terminals send a line break as the Enter key does.
+        let text = &*text.replace("\r\n", "\n").replace('\r', "\n");
         let handled = self.bubble(|look| look.on_paste.as_ref().map(|f| f(text)));
         if !handled {
             let key = KeyPress {
@@ -264,13 +280,25 @@ impl App {
     }
 
     fn wheel(&mut self, at: (i32, i32), rows: i32) {
-        // Away from any list, the wheel means the only one there is.
-        let list = self.target(at).1.or(match *self.tree.lists {
-            [list] => Some(list),
-            _ => None,
+        let held = self.press.as_mut().filter(|press| press.held);
+        let dragged = held.and_then(|press| {
+            press.moved = true;
+            press.list
         });
+        // Away from any list, the wheel means the only one there is.
+        let list = dragged
+            .or_else(|| self.target(at).1)
+            .or(match *self.tree.lists {
+                [list] => Some(list),
+                _ => None,
+            });
         if let Some(list) = list {
-            self.with_list(list, |list, _| list.scroll(rows));
+            self.with_list(list, |list, _| {
+                list.scroll(rows);
+                if dragged.is_some() {
+                    list.follow(at.0, at.1);
+                }
+            });
         }
     }
 
@@ -294,58 +322,86 @@ impl App {
             time: now,
             clicks,
             moved: false,
+            held: true,
             list,
-            scroll: None,
+            drag_scroll: None,
         });
     }
 
     fn dragged(&mut self, at: (i32, i32), now: Duration) {
-        let Some(press) = &mut self.press else {
+        let Some(press) = self.press.as_mut().filter(|press| press.held) else {
             return;
         };
         if press.at == at && !press.moved {
             return;
         }
         press.moved = true;
+        let started_on = press.at.1;
         let Some(list) = press.list else {
             return;
         };
-        let scrolls = self.with_list(list, |list, tree| {
+        let screen = self.size().1 as i32;
+        let pull = self.with_list(list, |list, tree| {
             list.extend(tree, at.0, at.1);
-            list.is_at_edge(at.1)
+            list.pull(at.1, screen)
         });
-        if let Some(press) = &mut self.press {
-            let due = press.scroll.map_or(now, |(due, _)| due);
-            press.scroll = (scrolls == Some(true)).then_some((due, at));
-        }
+        let Some(press) = &mut self.press else {
+            return;
+        };
+        let previous = press.drag_scroll.take();
+        press.drag_scroll = pull.flatten().and_then(|pull| {
+            let delay = match pull {
+                // Selecting on that row, not on the way out.
+                Pull::Edge(_) if started_on == at.1 => return None,
+                Pull::Edge(_) => EDGE_DELAY,
+                Pull::Beyond(_) => Duration::ZERO,
+            };
+            let (since, due) = match previous {
+                Some(scroll) => (scroll.since, scroll.due),
+                None => (now, now + delay),
+            };
+            Some(DragScroll {
+                pull,
+                at,
+                since,
+                due,
+            })
+        });
     }
 
-    /// Keeps scrolling while the pointer is held at an edge.
-    fn scroll_at_edge(&mut self, now: Duration) {
+    /// Keeps scrolling while the pointer is held outside a list.
+    fn scroll_with_drag(&mut self, now: Duration) {
         if let Some(press) = &mut self.press
             && let Some(list) = press.list
-            && let Some((due, at)) = press.scroll
-            && due <= now
+            && let Some(scroll) = &mut press.drag_scroll
+            && scroll.due <= now
         {
-            press.scroll = Some((now + DRAG_SCROLL, at));
-            self.with_list(list, |list, _| list.drag_scroll(at.0, at.1));
+            scroll.due = now + DRAG_SCROLL;
+            let (at, held) = (scroll.at, now.saturating_sub(scroll.since));
+            let rows = match scroll.pull {
+                Pull::Beyond(rows) => rows,
+                Pull::Edge(direction) => direction * (1 + held.as_secs().min(4) as i32),
+            };
+            self.with_list(list, |list, _| {
+                list.scroll(rows);
+                list.follow(at.0, at.1);
+            });
         }
     }
 
     fn released(&mut self) {
-        let Some(press) = &mut self.press else {
+        let Some(press) = self.press.as_mut().filter(|press| press.held) else {
             return;
         };
-        press.scroll = None;
-        let (at, moved, clicks) = (press.at, press.moved, press.clicks);
-        if let Some(list) = press.list
-            && (moved || clicks > 1)
-        {
-            let selected = self.with_list(list, |node, tree| node.release(tree, list));
-            if let Some((handler, text)) = selected.flatten() {
-                handler(&text);
-            }
-        } else if !moved && let Some(node) = self.target(at).0 {
+        press.held = false;
+        press.drag_scroll = None;
+        let (at, moved, clicks, list) = (press.at, press.moved, press.clicks, press.list);
+        if let Some(list) = list {
+            self.with_list(list, |node, _| node.release());
+            self.copy_step();
+        }
+        let is_click = !moved && (clicks == 1 || list.is_none());
+        if is_click && let Some(node) = self.target(at).0 {
             let handler = self
                 .tree
                 .ancestors(node)
@@ -353,6 +409,16 @@ impl App {
             if let Some(handler) = handler {
                 handler();
             }
+        }
+    }
+
+    /// Collects a bit more of what is being copied and hands over what is
+    /// complete.
+    fn copy_step(&mut self) {
+        let mut complete = Vec::new();
+        self.each_list(|list, tree, id| complete.extend(list.copy_step(tree, id)));
+        for (handler, text) in complete {
+            handler(&text);
         }
     }
 
@@ -398,7 +464,8 @@ impl App {
         if self.store.queue.has_exit() {
             return Next::Exit;
         }
-        self.scroll_at_edge(now);
+        self.scroll_with_drag(now);
+        self.copy_step();
         self.each_list(|list, tree, _| list.search_step(tree));
         let is_due = |app: &Self| app.frame_due(now).is_some_and(|due| due <= now);
         if is_due(self) {
@@ -414,12 +481,14 @@ impl App {
         }
         let frame = self.frame_due(now);
         let mut work = self.store.queue.has_pending();
-        self.each_list(|list, _, _| work |= list.is_searching());
+        self.each_list(|list, _, _| work |= list.is_searching() || list.is_copying());
         [
             frame,
             work.then_some(now),
             self.escape_at,
-            self.press.as_ref().and_then(|press| Some(press.scroll?.0)),
+            self.press
+                .as_ref()
+                .and_then(|press| Some(press.drag_scroll.as_ref()?.due)),
         ]
         .into_iter()
         .flatten()

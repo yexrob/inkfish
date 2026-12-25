@@ -61,9 +61,20 @@ impl<'a> Painter<'a> {
                 if !seen.is_empty() {
                     self.view(id, &look, rect, seen);
                 }
-                let clip = if look.clip { seen } else { clip };
+                let (clip, scroll) = if look.clip {
+                    let inside = self.tree.inside(id);
+                    let inside = Rect {
+                        x0: rect.x0 + inside.x0,
+                        y0: rect.y0 + inside.y0,
+                        x1: rect.x0 + inside.x1,
+                        y1: rect.y0 + inside.y1,
+                    };
+                    (seen.intersect(inside), self.tree.scroll_to_cursor(id))
+                } else {
+                    (clip, 0)
+                };
                 if !clip.is_empty() {
-                    self.children(id, (rect.x0, rect.y0), clip, marks);
+                    self.children(id, (rect.x0, rect.y0 - scroll), clip, marks);
                 }
             }
             Kind::Text(_) if !seen.is_empty() => self.text(id, rect, seen, marks),

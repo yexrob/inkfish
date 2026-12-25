@@ -123,6 +123,11 @@ fn check_chat(terminal: &mut Terminal) -> Result {
     terminal.send("\x0f")?;
     terminal.see("the main screen", |screen| !screen.alternate_screen())?;
     terminal.see_text("60 passed")?;
+    terminal.send("Why?\r")?;
+    terminal.see_text("one answer at a time")?;
+    terminal.send("\x1b")?;
+    terminal.see_text("Stopped")?;
+    terminal.see_text("● ready")?;
     terminal.send("\x03")?;
     let status = terminal.session.wait_exit()?;
     if !status.success() {
@@ -134,6 +139,11 @@ fn check_chat(terminal: &mut Terminal) -> Result {
         let count = history.matches(text).count();
         if count != 1 {
             return Err(format!("{text:?} is {count} times in the history:\n{history}").into());
+        }
+    }
+    for text in ["Why?", "● ready"] {
+        if history.contains(text) {
+            return Err(format!("{text:?} was left behind:\n{history}").into());
         }
     }
     Ok(())

@@ -74,6 +74,7 @@ fn lines_of(entry: &Entry) -> usize {
     match entry {
         Entry::User(text) | Entry::Answer(text) => text.lines().count(),
         Entry::Command { output, .. } => output.lines().count() + 1,
+        Entry::Stopped => 1,
     }
 }
 
