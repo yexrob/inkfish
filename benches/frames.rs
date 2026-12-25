@@ -44,7 +44,7 @@ fn root(cx: &mut Scope, out: &Out) -> Element {
     let feed = cx.use_feed(conversation);
     let list = cx.use_list();
     out.0.set(Some((feed, list)));
-    let list = List::new(feed, chat::entry)
+    let list = List::new(feed, |_, entry| chat::entry(entry))
         .gap(1)
         .scrollbar(true)
         .handle(list);

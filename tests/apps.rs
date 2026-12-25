@@ -95,7 +95,7 @@ fn chat(cx: &mut Scope, props: &Chat) -> Element {
     let copied = props.copied.clone();
     View::column()
         .child(
-            List::new(feed, |text: &String| component(message, text.clone()))
+            List::new(feed, |_, text: &String| component(message, text.clone()))
                 .handle(list)
                 .omitted(|count| format!("{count} earlier"))
                 .on_select(move |text| copied.borrow_mut().push(text.to_owned())),
@@ -231,11 +231,64 @@ fn whole_screen(cx: &mut Scope, props: &Chat) -> Element {
     let screen = cx.use_screen();
     *props.out.borrow_mut() = Some(Handles { feed, list, screen });
     let copied = props.copied.clone();
-    List::new(feed, |text: &String| text.clone())
+    List::new(feed, |_, text: &String| text.clone())
         .handle(list)
         .scrollbar(true)
         .on_select(move |text| copied.borrow_mut().push(text.to_owned()))
         .into()
+}
+
+#[test]
+fn items_are_known_by_their_ids() {
+    /// A click on an item leaves its first row.
+    fn outputs(cx: &mut Scope, out: &Out) -> Element {
+        let feed = cx.use_feed(|| (0..40).map(|n| format!("output {n}\nmore\nmore")));
+        let list = cx.use_list();
+        out.0.set(Some((feed, list)));
+        let output = move |id, text: &String| {
+            let fold = move || {
+                feed.update(id, |text| {
+                    text.truncate(text.find('\n').unwrap_or(text.len()))
+                });
+            };
+            View::column().child(text.clone()).on_click(fold)
+        };
+        List::new(feed, output).handle(list).into()
+    }
+    type Handles = (Feed<String>, ListHandle);
+    #[derive(Clone, Default)]
+    struct Out(Rc<Cell<Option<Handles>>>);
+    impl PartialEq for Out {
+        fn eq(&self, _: &Self) -> bool {
+            true
+        }
+    }
+    let out = Out::default();
+    let mut terminal = Terminal::new(20, 9, Mode::Fullscreen, component(outputs, out.clone()));
+    let (feed, list) = out.0.get().unwrap();
+    let ids = feed.ids();
+    assert_eq!(ids.len(), 40);
+    assert!(ids.is_sorted());
+    assert_eq!(list.info().first, Some(ids[37]));
+
+    terminal.act(|| list.to_item(ids[5]));
+    assert_eq!(terminal.row(0), "output 5");
+    assert_eq!(list.info().first, Some(ids[5]));
+    terminal.mouse(0, 2, 4, true);
+    terminal.mouse(0, 2, 4, false);
+    assert_eq!(
+        terminal.rows()[2..6],
+        ["more", "output 6", "output 7", "more"]
+    );
+
+    // As near to the first row as it gets.
+    terminal.act(|| list.to_item(ids[39]));
+    assert_eq!(terminal.row(6), "output 39");
+    assert!(list.info().at_end);
+    // What is gone cannot be gone to.
+    feed.remove(ids[5]);
+    terminal.act(|| list.to_item(ids[5]));
+    assert!(list.info().at_end);
 }
 
 #[test]
@@ -373,7 +426,7 @@ fn tables_are_copied_with_tabs() {
     fn table(cx: &mut Scope, copied: &Copied) -> Element {
         let feed = cx.use_feed(|| ["Name  Size\nfoo   12", "after"]);
         let copied = copied.0.clone();
-        List::new(feed, |text: &&str| {
+        List::new(feed, |_, text: &&str| {
             let mut rows: Vec<Element> = Vec::new();
             for row in text.lines() {
                 let cells = row.split_whitespace();
@@ -658,7 +711,7 @@ fn highlights_look_the_same_over_any_text() {
         };
         View::column()
             .grow()
-            .child(List::new(feed, texts).handle(list))
+            .child(List::new(feed, move |_, item| texts(item)).handle(list))
             .into()
     }
     let mut terminal = Terminal::new(6, 3, Mode::Fullscreen, component(root, ()));
@@ -752,7 +805,7 @@ fn answers(cx: &mut Scope, out: &AnswersOut) -> Element {
     };
     View::column()
         .grow()
-        .child(List::new(feed, answer).gap(1))
+        .child(List::new(feed, move |_, item| answer(item)).gap(1))
         .child("prompt")
         .into()
 }
@@ -875,7 +928,7 @@ fn text_enters_the_history_by_whole_lines() {
                 .child(text)
         };
         View::column()
-            .child(List::new(feed, output))
+            .child(List::new(feed, move |_, item| output(item)))
             .child("prompt")
             .into()
     }
@@ -954,7 +1007,7 @@ fn overlays_cover_the_list_and_clicks_reach_them() {
         let clicked = cx.use_state(|| false);
         View::column()
             .grow()
-            .child(List::new(feed, |text: &String| Text::new(text.clone())))
+            .child(List::new(feed, |_, text: &String| Text::new(text.clone())))
             .child(
                 View::row()
                     .absolute(Inset {
@@ -1066,7 +1119,7 @@ fn whoever_reads_a_value_shows_it_changed() {
         let screen = cx.use_screen();
         View::column()
             .grow()
-            .child(List::new(feed, move |item: &&str| {
+            .child(List::new(feed, move |_, item: &&str| {
                 Text::new(format!("{item} is {}", color.get()))
             }))
             .child(component(reader, (color, feed, screen)))

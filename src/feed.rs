@@ -187,6 +187,18 @@ impl<T: 'static> Feed<T> {
         Some(f(&items.items[index].value))
     }
 
+    /// Every item, from the first to the last. Ids rise along the feed, so
+    /// comparing two tells which item comes first.
+    pub fn ids(self) -> Vec<ItemId> {
+        let slot = self.0.expect().read();
+        let items = slot.value.borrow();
+        items
+            .items
+            .iter()
+            .map(|item| ItemId(item.meta.id))
+            .collect()
+    }
+
     /// How many items there are.
     pub fn len(self) -> usize {
         self.0.expect().read().value.borrow().len()
@@ -214,7 +226,7 @@ pub(crate) struct FeedSource<T, F> {
     pub(crate) render: F,
 }
 
-impl<T: 'static, F: Fn(&T) -> Element> Source for FeedSource<T, F> {
+impl<T: 'static, F: Fn(ItemId, &T) -> Element> Source for FeedSource<T, F> {
     fn len(&self) -> usize {
         self.items.borrow().len()
     }
@@ -232,7 +244,8 @@ impl<T: 'static, F: Fn(&T) -> Element> Source for FeedSource<T, F> {
     }
 
     fn render(&self, index: usize) -> Element {
-        (self.render)(&self.items.borrow().items[index].value)
+        let item = &self.items.borrow().items[index];
+        (self.render)(ItemId(item.meta.id), &item.value)
     }
 
     fn identity(&self) -> *const () {

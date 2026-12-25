@@ -32,7 +32,7 @@ fn output(cx: &mut Scope, command: &Rc<[String]>) -> Element {
     let keys = Text::new("ctrl+o switch screens  ctrl+c quit").dim();
     View::column()
         .grow()
-        .child(List::new(lines, |line: &String| Text::new(line.as_str())).scrollbar(true))
+        .child(List::new(lines, |_, line| Text::new(line.as_str())).scrollbar(true))
         .child(View::row().rigid().gap(3).child(status).child(keys))
         .focus(true)
         .on_key(move |key| {

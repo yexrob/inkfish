@@ -54,7 +54,7 @@ impl Texts {
             View::column()
                 .grow()
                 .child(
-                    List::new(feed, |text: &Text| text.clone())
+                    List::new(feed, |_, text: &Text| text.clone())
                         .on_select(move |text| copied.borrow_mut().push(text.to_owned())),
                 )
                 .into()

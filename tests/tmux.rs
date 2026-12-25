@@ -189,7 +189,7 @@ fn chat(cx: &mut Scope, Chat(questions, out): &Chat) -> Element {
     let feed = cx.use_feed(move || (0..questions).map(|n| format!("question-{n}")));
     out.set(Some((feed, cx.use_screen())));
     View::column()
-        .child(List::new(feed, |text: &String| Text::new(text.clone())))
+        .child(List::new(feed, |_, text: &String| Text::new(text.clone())))
         .child(
             View::row()
                 .border(BorderStyle::Classic, Style::new())

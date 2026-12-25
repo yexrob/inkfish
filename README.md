@@ -31,7 +31,7 @@ fn chat(cx: &mut Scope, _: &()) -> Element {
     View::column()
         .grow()
         .gap(1)
-        .child(List::new(messages, |message: &String| Text::new(message.as_str())).gap(1))
+        .child(List::new(messages, |_, message| Text::new(message.as_str())).gap(1))
         .child(Input::new(draft).rows(6).placeholder("Say something"))
         .on_key(move |key| {
             if !key.is("enter") {

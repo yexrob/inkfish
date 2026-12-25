@@ -10,7 +10,7 @@ use std::rc::Rc;
 use crate::Color;
 use crate::cell::{Buffer, Pool, Rect};
 use crate::element::{Element, Key};
-use crate::feed::{Feed, FeedSource, Source};
+use crate::feed::{Feed, FeedSource, ItemId, Source};
 use crate::paint::{Painter, SCROLLBAR};
 use crate::screen::Mode;
 use crate::seal::Place;
@@ -47,15 +47,16 @@ pub struct List {
 pub(crate) type SelectHandler = Rc<dyn Fn(&str)>;
 
 impl List {
-    /// Shows every item of `feed` as `render` draws it.
+    /// Shows every item of `feed` as `render` draws it. The [`ItemId`] is for
+    /// handlers that change the item, as a click that folds it does.
     pub fn new<T: 'static, E: Into<Element>>(
         feed: Feed<T>,
-        render: impl Fn(&T) -> E + 'static,
+        render: impl Fn(ItemId, &T) -> E + 'static,
     ) -> Self {
         Self {
             source: Rc::new(FeedSource {
                 items: feed.0.expect().value,
-                render: move |item: &T| render(item).into(),
+                render: move |id, item: &T| render(id, item).into(),
             }),
             gap: 0,
             handle: None,
@@ -129,6 +130,8 @@ impl List {
 pub struct ListInfo {
     /// The window follows the end of the feed.
     pub at_end: bool,
+    /// The item on the first row of the window, in fullscreen mode.
+    pub first: Option<ItemId>,
     /// How far a selection has got.
     pub selection: SelectionStage,
     /// The search under way.
@@ -154,6 +157,7 @@ enum Request {
     Pages(f32),
     Start,
     End,
+    Item(ItemId),
     Search(String),
     Match(Toward),
     Copy,
@@ -211,6 +215,12 @@ impl ListHandle {
         self.request(Request::End);
     }
 
+    /// Puts the start of an item on the first row, or as near to it as the end
+    /// of the feed allows.
+    pub fn to_item(self, id: ItemId) {
+        self.request(Request::Item(id));
+    }
+
     /// Searches for `query` from the window upwards and goes to the first
     /// match. A query in lower case matches capitals too; an empty one ends
     /// the search.
@@ -238,8 +248,8 @@ impl ListHandle {
         self.request(Request::ClearSelection);
     }
 
-    /// Where the list stands: whether it follows its end, what is selected
-    /// and how a search goes. Components that read it while rendering render
+    /// Where the list stands: what its window shows, what is selected and how
+    /// a search goes. Components that read it while rendering render
     /// again when it changes.
     pub fn info(self) -> ListInfo {
         self.0
@@ -588,8 +598,10 @@ impl ListNode {
 
     fn publish(&self) {
         if let Some(handle) = self.spec.handle {
+            let first = self.visible.first().filter(|_| !self.inline);
             handle.publish(ListInfo {
                 at_end: self.position == Position::End,
+                first: first.map(|top| ItemId(top.id)),
                 selection: self.selection_stage(),
                 search: self.search.as_ref().map(Search::info),
             });
@@ -652,7 +664,11 @@ impl ListNode {
         for request in requests {
             match request {
                 // The terminal scrolls its history itself.
-                Request::Scroll(_) | Request::Pages(_) | Request::Start | Request::End
+                Request::Scroll(_)
+                | Request::Pages(_)
+                | Request::Start
+                | Request::End
+                | Request::Item(_)
                     if self.inline => {}
                 Request::Scroll(rows) => self.scroll(rows),
                 Request::Pages(pages) => {
@@ -660,8 +676,12 @@ impl ListNode {
                 }
                 Request::Start => {
                     if self.spec.source.len() > 0 {
-                        let id = self.spec.source.meta(0).id;
-                        self.position = Position::At { id, row: 0 };
+                        self.go_to(self.spec.source.meta(0).id, 0);
+                    }
+                }
+                Request::Item(ItemId(id)) => {
+                    if self.spec.source.position(id).is_ok() {
+                        self.go_to(id, 0);
                     }
                 }
                 Request::End => {
@@ -690,11 +710,14 @@ impl ListNode {
             Position::End => self.visible.first().map(|top| (top.id, -top.y)),
         };
         if let Some((id, row)) = from {
-            let row = row.saturating_add(rows);
-            self.position = Position::At { id, row };
-            if let Some(held) = &mut self.held {
-                held.follows = false;
-            }
+            self.go_to(id, row.saturating_add(rows));
+        }
+    }
+
+    fn go_to(&mut self, id: i64, row: i32) {
+        self.position = Position::At { id, row };
+        if let Some(held) = &mut self.held {
+            held.follows = false;
         }
     }
 

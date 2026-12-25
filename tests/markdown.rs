@@ -116,10 +116,13 @@ impl Answer {
             let theme = answer.theme.clone();
             View::column()
                 .grow()
-                .child(List::new(feed, move |document: &Markdown| match &theme {
-                    Some(theme) => document.view_in(theme),
-                    None => document.view(),
-                }))
+                .child(List::new(
+                    feed,
+                    move |_, document: &Markdown| match &theme {
+                        Some(theme) => document.view_in(theme),
+                        None => document.view(),
+                    },
+                ))
                 .into()
         }
         Terminal::new(columns, rows, mode, component(show, self.clone()))

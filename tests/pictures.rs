@@ -74,7 +74,7 @@ fn album(cx: &mut Scope, props: &Album) -> Element {
     props.screen.set(Some(cx.use_screen()));
     View::column()
         .grow()
-        .child(List::new(feed, |picture: &Picture| Image::new(picture)))
+        .child(List::new(feed, |_, picture: &Picture| Image::new(picture)))
         .focus(true)
         .on_key(move |key| {
             if key.is("q") {

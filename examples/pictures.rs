@@ -38,7 +38,12 @@ fn gallery(cx: &mut Scope, shots: &Rc<[Shot]>) -> Element {
     View::column()
         .grow()
         .gap(1)
-        .child(List::new(feed, card).gap(1).handle(list).scrollbar(true))
+        .child(
+            List::new(feed, |_, shot| card(shot))
+                .gap(1)
+                .handle(list)
+                .scrollbar(true),
+        )
         .child(footer)
         .focus(true)
         .on_key(move |key| {

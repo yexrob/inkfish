@@ -71,7 +71,7 @@ pub fn chat(cx: &mut Scope, history: &usize) -> Element {
         .grow()
         .gap(1)
         .child(
-            List::new(feed, entry)
+            List::new(feed, |_, item| entry(item))
                 .gap(1)
                 .handle(chat.list)
                 .scrollbar(true)
