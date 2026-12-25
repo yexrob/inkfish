@@ -1,0 +1,728 @@
+//! The mounted interface: which components, views and texts exist, and where
+//! they are.
+
+use std::collections::HashMap;
+use std::rc::Rc;
+
+use taffy::prelude::{
+    AvailableSpace, Dimension, FlexDirection, LengthPercentageAuto, Size, TaffyAuto, TaffyTree,
+    TaffyZero,
+};
+
+use super::cell::Rect;
+use super::element::{Component, Content, Element, Look, View};
+use super::hooks::{Hook, Scope};
+use super::list::ListNode;
+use super::screen::Mode;
+use super::state::Store;
+use super::text::{Lines, Shape, Text};
+use crate::Key;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct NodeId {
+    index: u32,
+    generation: u32,
+}
+
+struct Slot {
+    generation: u32,
+    node: Option<Node>,
+}
+
+pub(super) struct Node {
+    pub(super) parent: Option<NodeId>,
+    pub(super) children: Vec<NodeId>,
+    key: Option<Key>,
+    pub(super) kind: Kind,
+    /// Components and fragments have none; layout sees through them.
+    layout: Option<taffy::NodeId>,
+}
+
+pub(super) enum Kind {
+    Empty,
+    Fragment,
+    View(Look),
+    Text(TextNode),
+    /// Taken out while the list works on the tree.
+    List(Option<Box<ListNode>>),
+    Component(ComponentNode),
+}
+
+pub(super) struct TextNode {
+    pub(super) text: Text,
+    pub(super) shape: Shape,
+    /// Its place among the selectable texts of its list item.
+    pub(super) ordinal: Option<u32>,
+}
+
+pub(super) struct ComponentNode {
+    component: Rc<dyn Component>,
+    hooks: Vec<Hook>,
+    dirty: bool,
+}
+
+/// A selectable text of a list item, placed relative to the item.
+pub(super) struct TextBox {
+    pub(super) node: NodeId,
+    pub(super) rect: Rect,
+}
+
+pub(super) struct Tree {
+    nodes: Vec<Slot>,
+    free: Vec<u32>,
+    taffy: TaffyTree<NodeId>,
+    pub(super) store: Rc<Store>,
+    /// Hosts whose layout children may have changed.
+    relink: Vec<NodeId>,
+    /// Components with effects to run.
+    effects: Vec<NodeId>,
+    pub(super) lists: Vec<NodeId>,
+    pub(super) root: NodeId,
+    mode: Mode,
+}
+
+/// The style of a list: a flexible window in fullscreen, as tall as its live
+/// items inline.
+fn list_style(mode: Mode, lead: usize, gap: u16) -> taffy::Style {
+    let mut style = taffy::Style {
+        flex_direction: FlexDirection::Column,
+        ..Default::default()
+    };
+    match mode {
+        Mode::Fullscreen => {
+            style.flex_grow = 1.0;
+            style.flex_basis = Dimension::length(0.0);
+            style.min_size = Size {
+                width: LengthPercentageAuto::ZERO,
+                height: LengthPercentageAuto::ZERO,
+            };
+        }
+        Mode::Inline => {
+            style.padding.top = taffy::LengthPercentage::length(lead as f32);
+            style.gap.height = taffy::LengthPercentage::length(f32::from(gap));
+        }
+    }
+    style
+}
+
+fn root_style(mode: Mode) -> taffy::Style {
+    taffy::Style {
+        flex_direction: FlexDirection::Column,
+        size: Size {
+            width: Dimension::percent(1.0),
+            height: match mode {
+                Mode::Fullscreen => Dimension::percent(1.0),
+                Mode::Inline => Dimension::AUTO,
+            },
+        },
+        ..Default::default()
+    }
+}
+
+impl Tree {
+    pub(super) fn new(store: Rc<Store>, element: Element) -> Self {
+        let mode = store.screen.mode();
+        let mut tree = Self {
+            nodes: Vec::new(),
+            free: Vec::new(),
+            taffy: TaffyTree::new(),
+            store,
+            relink: Vec::new(),
+            effects: Vec::new(),
+            lists: Vec::new(),
+            root: NodeId {
+                index: 0,
+                generation: 0,
+            },
+            mode,
+        };
+        tree.root = tree.mount_root(None, root_style(mode), element);
+        tree
+    }
+
+    fn get(&self, id: NodeId) -> Option<&Node> {
+        let slot = self.nodes.get(id.index as usize)?;
+        (slot.generation == id.generation)
+            .then_some(slot.node.as_ref())
+            .flatten()
+    }
+
+    pub(super) fn node(&self, id: NodeId) -> &Node {
+        self.get(id).expect("mounted node")
+    }
+
+    pub(super) fn node_mut(&mut self, id: NodeId) -> &mut Node {
+        let slot = &mut self.nodes[id.index as usize];
+        debug_assert_eq!(slot.generation, id.generation);
+        slot.node.as_mut().expect("mounted node")
+    }
+
+    pub(super) fn text_mut(&mut self, id: NodeId) -> &mut TextNode {
+        match &mut self.node_mut(id).kind {
+            Kind::Text(text) => text,
+            _ => unreachable!("a text box points at a text"),
+        }
+    }
+
+    pub(super) fn text(&self, id: NodeId) -> &Text {
+        match &self.node(id).kind {
+            Kind::Text(text) => &text.text,
+            _ => unreachable!("a text box points at a text"),
+        }
+    }
+
+    fn insert(&mut self, node: Node) -> NodeId {
+        let index = self.free.pop().unwrap_or_else(|| {
+            self.nodes.push(Slot {
+                generation: 0,
+                node: None,
+            });
+            self.nodes.len() as u32 - 1
+        });
+        let slot = &mut self.nodes[index as usize];
+        slot.node = Some(node);
+        NodeId {
+            index,
+            generation: slot.generation,
+        }
+    }
+
+    fn new_layout(&mut self, id: NodeId, style: taffy::Style) {
+        let layout = self
+            .taffy
+            .new_leaf_with_context(style, id)
+            .expect("taffy only fails on unknown nodes");
+        self.node_mut(id).layout = Some(layout);
+    }
+
+    fn set_style(&mut self, id: NodeId, style: taffy::Style) {
+        let layout = self.node(id).layout.expect("a host has a layout node");
+        if self.taffy.style(layout).ok() != Some(&style) {
+            self.taffy.set_style(layout, style).expect("known node");
+        }
+    }
+
+    /// A column that holds one element and is laid out on its own.
+    fn mount_root(
+        &mut self,
+        parent: Option<NodeId>,
+        style: taffy::Style,
+        element: Element,
+    ) -> NodeId {
+        let id = self.insert(Node {
+            parent,
+            children: Vec::new(),
+            key: None,
+            kind: Kind::View(Look::default()),
+            layout: None,
+        });
+        self.new_layout(id, style);
+        self.reconcile(id, vec![element]);
+        id
+    }
+
+    pub(super) fn mount_item(&mut self, list: NodeId, element: Element) -> NodeId {
+        self.mount_root(Some(list), root_style(Mode::Inline), element)
+    }
+
+    pub(super) fn update_item(&mut self, item: NodeId, element: Element) {
+        self.reconcile(item, vec![element]);
+    }
+
+    fn mount(&mut self, parent: NodeId, element: Element) -> NodeId {
+        let id = self.insert(Node {
+            parent: Some(parent),
+            children: Vec::new(),
+            key: element.key,
+            kind: Kind::Empty,
+            layout: None,
+        });
+        match element.content {
+            Content::Empty => {}
+            Content::Fragment(children) => {
+                self.node_mut(id).kind = Kind::Fragment;
+                self.reconcile(id, children);
+            }
+            Content::View(view) => {
+                let View {
+                    layout,
+                    look,
+                    children,
+                } = *view;
+                self.node_mut(id).kind = Kind::View(look);
+                self.new_layout(id, layout);
+                self.reconcile(id, children);
+            }
+            Content::Text(text) => {
+                self.node_mut(id).kind = Kind::Text(TextNode {
+                    text,
+                    shape: Shape::default(),
+                    ordinal: None,
+                });
+                self.new_layout(id, taffy::Style::default());
+            }
+            Content::List(list) => {
+                let style = list_style(self.mode, 0, list.gap);
+                self.node_mut(id).kind = Kind::List(Some(Box::new(ListNode::new(list))));
+                self.new_layout(id, style);
+                self.lists.push(id);
+            }
+            Content::Component(component) => {
+                self.node_mut(id).kind = Kind::Component(ComponentNode {
+                    component,
+                    hooks: Vec::new(),
+                    dirty: true,
+                });
+                self.render(id);
+            }
+        }
+        id
+    }
+
+    fn accepts(&self, id: NodeId, content: &Content) -> bool {
+        match (&self.node(id).kind, content) {
+            (Kind::Empty, Content::Empty)
+            | (Kind::Fragment, Content::Fragment(_))
+            | (Kind::View(_), Content::View(_))
+            | (Kind::Text(_), Content::Text(_))
+            | (Kind::List(_), Content::List(_)) => true,
+            (Kind::Component(node), Content::Component(component)) => {
+                node.component.identity() == component.identity()
+            }
+            _ => false,
+        }
+    }
+
+    fn update(&mut self, id: NodeId, content: Content) {
+        match content {
+            Content::Empty => {}
+            Content::Fragment(children) => self.reconcile(id, children),
+            Content::View(view) => {
+                self.node_mut(id).kind = Kind::View(view.look);
+                self.set_style(id, view.layout);
+                self.reconcile(id, view.children);
+            }
+            Content::Text(text) => {
+                let node = self.text_mut(id);
+                let same = node.text.same_shape(&text)
+                    && node.text.is_selectable() == text.is_selectable();
+                node.text = text;
+                if !same {
+                    node.shape = Shape::default();
+                    let layout = self.node(id).layout.expect("a text has a layout node");
+                    self.taffy.mark_dirty(layout).expect("known node");
+                }
+            }
+            Content::List(list) => {
+                if let Kind::List(Some(node)) = &mut self.node_mut(id).kind {
+                    node.update(list);
+                }
+                self.store.mark_stale();
+            }
+            Content::Component(component) => {
+                let Kind::Component(node) = &mut self.node_mut(id).kind else {
+                    unreachable!("checked by accepts");
+                };
+                if node.component.same_props(&*component) {
+                    // Rendered on its own if its state changed.
+                    return;
+                }
+                node.component = component;
+                self.render(id);
+            }
+        }
+    }
+
+    fn render(&mut self, id: NodeId) {
+        let store = self.store.clone();
+        let Kind::Component(node) = &mut self.node_mut(id).kind else {
+            return;
+        };
+        node.dirty = false;
+        let component = node.component.clone();
+        let mut cx = Scope::new(store, id, std::mem::take(&mut node.hooks));
+        let element = component.render(&mut cx);
+        let (hooks, pending) = cx.finish();
+        if let Kind::Component(node) = &mut self.node_mut(id).kind {
+            node.hooks = hooks;
+        }
+        if pending {
+            self.effects.push(id);
+        }
+        self.reconcile(id, vec![element]);
+    }
+
+    /// Gives `parent` these children, keeping the state of those that match
+    /// by key, or by position when they have none.
+    fn reconcile(&mut self, parent: NodeId, elements: Vec<Element>) {
+        let previous = std::mem::take(&mut self.node_mut(parent).children);
+        let mut old: Vec<Option<NodeId>> = previous.iter().copied().map(Some).collect();
+        let keyed: HashMap<Key, usize> = if elements.iter().any(|element| element.key.is_some()) {
+            (0..previous.len())
+                .filter_map(|index| Some((self.node(previous[index]).key.clone()?, index)))
+                .collect()
+        } else {
+            HashMap::new()
+        };
+        let mut children = Vec::with_capacity(elements.len());
+        for (position, element) in elements.into_iter().enumerate() {
+            let index = match &element.key {
+                Some(key) => keyed.get(key).copied(),
+                None => (position < previous.len()
+                    && old[position].is_some_and(|id| self.node(id).key.is_none()))
+                .then_some(position),
+            };
+            let reused = index
+                .and_then(|index| old[index].map(|id| (index, id)))
+                .filter(|&(_, id)| self.accepts(id, &element.content));
+            children.push(match reused {
+                Some((index, id)) => {
+                    old[index] = None;
+                    self.update(id, element.content);
+                    id
+                }
+                None => self.mount(parent, element),
+            });
+        }
+        for id in old.into_iter().flatten() {
+            self.unmount(id);
+        }
+        let changed = children != previous;
+        self.node_mut(parent).children = children;
+        if changed {
+            let mut host = parent;
+            while self.node(host).layout.is_none() {
+                host = self.node(host).parent.expect("roots are hosts");
+            }
+            self.relink.push(host);
+        }
+    }
+
+    pub(super) fn unmount(&mut self, id: NodeId) {
+        for child in std::mem::take(&mut self.node_mut(id).children) {
+            self.unmount(child);
+        }
+        let slot = &mut self.nodes[id.index as usize];
+        slot.generation = slot.generation.wrapping_add(1);
+        let mut node = slot.node.take().expect("mounted node");
+        self.free.push(id.index);
+        if let Some(layout) = node.layout {
+            self.taffy.remove(layout).expect("known node");
+        }
+        match &mut node.kind {
+            // Guards may use state declared above them.
+            Kind::Component(component) => while component.hooks.pop().is_some() {},
+            Kind::List(list) => {
+                self.lists.retain(|&other| other != id);
+                for item in list
+                    .iter()
+                    .flat_map(|list| list.roots())
+                    .collect::<Vec<_>>()
+                {
+                    self.unmount(item);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Renders what changed and runs effects until nothing is left to do.
+    /// Effects that keep changing state go on in the next step, so the
+    /// interface stays responsive.
+    pub(super) fn commit(&mut self) {
+        for _ in 0..50 {
+            let mut dirty: Vec<(usize, NodeId)> = Vec::new();
+            for id in self.store.take_dirty() {
+                if self.get(id).is_none() {
+                    continue;
+                }
+                if let Kind::Component(node) = &mut self.node_mut(id).kind
+                    && !std::mem::replace(&mut node.dirty, true)
+                {
+                    dirty.push((self.depth(id), id));
+                }
+            }
+            if dirty.is_empty() && self.effects.is_empty() {
+                break;
+            }
+            if !dirty.is_empty() {
+                self.store.mark_stale();
+            }
+            dirty.sort_by_key(|&(depth, _)| depth);
+            for (_, id) in dirty {
+                let stale = matches!(
+                    self.get(id).map(|node| &node.kind),
+                    Some(Kind::Component(node)) if node.dirty
+                );
+                if stale {
+                    self.render(id);
+                }
+            }
+            self.run_effects();
+        }
+    }
+
+    fn depth(&self, id: NodeId) -> usize {
+        std::iter::successors(self.node(id).parent, |&id| self.node(id).parent).count()
+    }
+
+    fn run_effects(&mut self) {
+        for id in std::mem::take(&mut self.effects) {
+            let Some(Kind::Component(_)) = self.get(id).map(|node| &node.kind) else {
+                continue;
+            };
+            let Kind::Component(node) = &mut self.node_mut(id).kind else {
+                continue;
+            };
+            let mut hooks = std::mem::take(&mut node.hooks);
+            hooks.iter_mut().for_each(Hook::run);
+            if let Kind::Component(node) = &mut self.node_mut(id).kind {
+                node.hooks = hooks;
+            }
+        }
+    }
+
+    fn link(&mut self) {
+        for id in std::mem::take(&mut self.relink) {
+            let Some(layout) = self.get(id).and_then(|node| node.layout) else {
+                continue;
+            };
+            let mut children = Vec::new();
+            self.collect_layout(id, &mut children);
+            if self.taffy.children(layout).ok().as_ref() != Some(&children) {
+                self.taffy
+                    .set_children(layout, &children)
+                    .expect("known nodes");
+            }
+        }
+    }
+
+    fn collect_layout(&self, id: NodeId, output: &mut Vec<taffy::NodeId>) {
+        for &child in &self.node(id).children {
+            match self.node(child).layout {
+                Some(layout) => output.push(layout),
+                None => self.collect_layout(child, output),
+            }
+        }
+    }
+
+    /// Whether `root` needs [`Self::layout`] again.
+    pub(super) fn needs_layout(&mut self, root: NodeId) -> bool {
+        self.link();
+        let layout = self.node(root).layout.expect("roots are hosts");
+        self.taffy.dirty(layout).unwrap_or(true)
+    }
+
+    /// Lays out a root and returns its height.
+    pub(super) fn layout(&mut self, root: NodeId, width: usize, height: Option<usize>) -> i32 {
+        self.link();
+        let layout = self.node(root).layout.expect("roots are hosts");
+        let available = Size {
+            width: AvailableSpace::Definite(width as f32),
+            height: height.map_or(AvailableSpace::MaxContent, |rows| {
+                AvailableSpace::Definite(rows as f32)
+            }),
+        };
+        let nodes = &mut self.nodes;
+        self.taffy
+            .compute_layout_with_measure(layout, available, |inputs, _, id, style| {
+                let node = id.and_then(|id| nodes[id.index as usize].node.as_mut());
+                taffy::compute_leaf_layout(
+                    inputs,
+                    style,
+                    |_, _| 0.0,
+                    |known, available| match node.map(|node| &mut node.kind) {
+                        Some(Kind::Text(text)) => text.measure(known, available),
+                        _ => known.unwrap_or(Size::ZERO),
+                    },
+                )
+            })
+            .expect("known node");
+        self.rect(root).height()
+    }
+
+    /// Whether the node takes part in layout itself.
+    pub(super) fn is_host(&self, id: NodeId) -> bool {
+        self.node(id).layout.is_some()
+    }
+
+    /// Where a host is, relative to its parent host.
+    pub(super) fn rect(&self, id: NodeId) -> Rect {
+        let layout = self.node(id).layout.expect("a host has a layout node");
+        let layout = self.taffy.layout(layout).expect("known node");
+        Rect::sized(
+            layout.location.x as i32,
+            layout.location.y as i32,
+            layout.size.width as i32,
+            layout.size.height as i32,
+        )
+    }
+
+    /// Numbers the selectable texts below an item and returns their places.
+    pub(super) fn text_boxes(&mut self, root: NodeId) -> Vec<TextBox> {
+        let mut boxes = Vec::new();
+        self.collect_boxes(root, (0, 0), &mut boxes);
+        for (ordinal, text) in boxes.iter().enumerate() {
+            self.text_mut(text.node).ordinal = Some(ordinal as u32);
+        }
+        boxes
+    }
+
+    fn collect_boxes(&mut self, id: NodeId, (x, y): (i32, i32), boxes: &mut Vec<TextBox>) {
+        for index in 0..self.node(id).children.len() {
+            let child = self.node(id).children[index];
+            let origin = if self.node(child).layout.is_some() {
+                let rect = self.rect(child);
+                (x + rect.x0, y + rect.y0)
+            } else {
+                (x, y)
+            };
+            if let Kind::Text(text) = &mut self.node_mut(child).kind {
+                text.ordinal = None;
+                if text.text.is_selectable() {
+                    let rect = self.rect(child);
+                    boxes.push(TextBox {
+                        node: child,
+                        rect: Rect::sized(origin.0, origin.1, rect.width(), rect.height()),
+                    });
+                }
+            }
+            self.collect_boxes(child, origin, boxes);
+        }
+    }
+
+    pub(super) fn set_mode(&mut self, mode: Mode) {
+        self.mode = mode;
+        self.set_style(self.root, root_style(mode));
+        for id in self.lists.clone() {
+            let list = self.take_list(id);
+            self.set_style(id, list_style(mode, 0, list.gap()));
+            self.put_list(id, list);
+            self.set_items(id, &[]);
+        }
+    }
+
+    /// Inline, puts items into the list's own layout, below `lead` rows.
+    pub(super) fn set_live_items(&mut self, list: NodeId, items: &[NodeId], lead: usize, gap: u16) {
+        self.set_style(list, list_style(Mode::Inline, lead, gap));
+        self.set_items(list, items);
+    }
+
+    fn set_items(&mut self, list: NodeId, items: &[NodeId]) {
+        let layout = self.node(list).layout.expect("a list has a layout node");
+        let items: Vec<_> = items
+            .iter()
+            .filter_map(|&item| self.node(item).layout)
+            .collect();
+        if self.taffy.children(layout).ok().as_ref() != Some(&items) {
+            self.taffy
+                .set_children(layout, &items)
+                .expect("known nodes");
+        }
+    }
+
+    pub(super) fn take_list(&mut self, id: NodeId) -> Box<ListNode> {
+        match &mut self.node_mut(id).kind {
+            Kind::List(list) => list.take().expect("one user at a time"),
+            _ => unreachable!("registered as a list"),
+        }
+    }
+
+    pub(super) fn put_list(&mut self, id: NodeId, list: Box<ListNode>) {
+        self.node_mut(id).kind = Kind::List(Some(list));
+    }
+
+    /// `id` and everything around it, innermost first.
+    pub(super) fn ancestors(&self, id: NodeId) -> impl Iterator<Item = NodeId> {
+        std::iter::successors(self.get(id).map(|_| id), |&id| self.node(id).parent)
+    }
+
+    /// The view key presses start from: the last focused one, or else the
+    /// first that listens.
+    pub(super) fn focused(&self) -> Option<NodeId> {
+        let (mut focused, mut listening) = (None, None);
+        self.find_focus(self.root, &mut focused, &mut listening);
+        focused.or(listening)
+    }
+
+    fn find_focus(&self, id: NodeId, focused: &mut Option<NodeId>, listening: &mut Option<NodeId>) {
+        if let Kind::View(look) = &self.node(id).kind {
+            if look.focus {
+                *focused = Some(id);
+            }
+            if listening.is_none() && (look.on_key.is_some() || look.on_paste.is_some()) {
+                *listening = Some(id);
+            }
+        }
+        for &child in &self.node(id).children {
+            self.find_focus(child, focused, listening);
+        }
+    }
+
+    pub(super) fn look(&self, id: NodeId) -> Option<&Look> {
+        match &self.node(id).kind {
+            Kind::View(look) => Some(look),
+            _ => None,
+        }
+    }
+}
+
+impl TextNode {
+    /// The rows at the width layout gave the text, and the text itself.
+    pub(super) fn lines(&mut self, width: i32) -> (&Lines, &str) {
+        (
+            self.shape.at(&self.text, width as usize),
+            self.text.content(),
+        )
+    }
+
+    fn measure(&mut self, known: Size<Option<f32>>, available: Size<AvailableSpace>) -> Size<f32> {
+        let columns = match (known.width, available.width) {
+            (Some(width), _) => width as usize,
+            (None, AvailableSpace::Definite(width)) => {
+                (width as usize).min(self.shape.natural_width(&self.text))
+            }
+            (None, AvailableSpace::MaxContent) => self.shape.natural_width(&self.text),
+            (None, AvailableSpace::MinContent) => self.shape.min_width(&self.text),
+        };
+        Size {
+            width: known.width.unwrap_or(columns as f32),
+            height: known
+                .height
+                .unwrap_or_else(|| self.shape.at(&self.text, columns).rows.len() as f32),
+        }
+    }
+}
+
+/// The selectable texts of an element that is not mounted, in tree order.
+/// Its components render once, without effects.
+pub(super) fn loose_texts(
+    store: &Rc<Store>,
+    owner: NodeId,
+    element: Element,
+    output: &mut Vec<Text>,
+) {
+    match element.content {
+        Content::Empty | Content::List(_) => {}
+        Content::Text(text) => {
+            if text.is_selectable() {
+                output.push(text);
+            }
+        }
+        Content::Fragment(children) => {
+            for child in children {
+                loose_texts(store, owner, child, output);
+            }
+        }
+        Content::View(view) => {
+            for child in view.children {
+                loose_texts(store, owner, child, output);
+            }
+        }
+        Content::Component(component) => {
+            let mut cx = Scope::new(store.clone(), owner, Vec::new());
+            let element = component.render(&mut cx);
+            loose_texts(store, owner, element, output);
+        }
+    }
+}

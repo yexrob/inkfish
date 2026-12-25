@@ -1,0 +1,1038 @@
+//! A window onto a feed.
+//!
+//! The scroll position names an item, not a distance from the start, so only
+//! items that come into view are ever measured and nothing is estimated.
+
+use std::collections::BTreeMap;
+use std::rc::Rc;
+
+use super::cell::{Buffer, Pool, Rect};
+use super::element::Element;
+use super::feed::{Feed, FeedSource, Source};
+use super::paint::Painter;
+use super::screen::Mode;
+use super::search::{Hit, Search, SearchInfo, Toward};
+use super::select::{Point, Selection, Unit};
+use super::state::Handle;
+use super::style::{Attrs, Style};
+use super::text::{Text, line_around, word_around};
+use super::tree::{NodeId, TextBox, Tree, loose_texts};
+use crate::{Color, Key};
+
+/// Items kept mounted on each side of the window.
+const KEPT: usize = 16;
+
+/// Shows a [`Feed`], following its end until the reader scrolls away.
+///
+/// In fullscreen mode it is a window with the wheel, selection by dragging
+/// (words and lines by double and triple click) and search. Inline, final
+/// items go to the terminal's own history and the rest is drawn in full.
+///
+/// Items out of view are unmounted; what they must remember belongs in the
+/// feed. Lists do not nest.
+pub struct List {
+    source: Rc<dyn Source>,
+    pub(super) gap: u16,
+    handle: Option<ListHandle>,
+    scrollbar: bool,
+    selection: Style,
+    matches: Style,
+    current_match: Style,
+    on_select: Option<SelectHandler>,
+}
+
+pub(super) type SelectHandler = Rc<dyn Fn(&str)>;
+
+impl List {
+    /// Shows every item of `feed` as `render` draws it.
+    pub fn new<T: 'static, E: Into<Element>>(
+        feed: Feed<T>,
+        render: impl Fn(&T) -> E + 'static,
+    ) -> Self {
+        Self {
+            source: Rc::new(FeedSource {
+                items: feed.0.expect().value,
+                render: move |item: &T| render(item).into(),
+            }),
+            gap: 0,
+            handle: None,
+            scrollbar: false,
+            selection: Style::new().attrs(Attrs::INVERSE),
+            matches: Style::new().fg(Color::Black).bg(Color::Yellow),
+            current_match: Style::new().fg(Color::Black).bg(Color::Magenta),
+            on_select: None,
+        }
+    }
+
+    /// Blank rows between items.
+    pub fn gap(mut self, rows: u16) -> Self {
+        self.gap = rows;
+        self
+    }
+
+    /// Lets `handle` scroll and search this list.
+    pub fn handle(mut self, handle: ListHandle) -> Self {
+        self.handle = Some(handle);
+        self
+    }
+
+    /// Shows a scrollbar in the last column, in fullscreen mode.
+    pub fn scrollbar(mut self, scrollbar: bool) -> Self {
+        self.scrollbar = scrollbar;
+        self
+    }
+
+    /// Style laid over selected text; inverse by default.
+    pub fn selection_style(mut self, style: Style) -> Self {
+        self.selection = style;
+        self
+    }
+
+    /// Styles laid over search matches and the current one.
+    pub fn match_style(mut self, matches: Style, current: Style) -> Self {
+        self.matches = matches;
+        self.current_match = current;
+        self
+    }
+
+    /// Receives the text once a selection is finished.
+    pub fn on_select(mut self, f: impl Fn(&str) + 'static) -> Self {
+        self.on_select = Some(Rc::new(f));
+        self
+    }
+
+    /// See [`Element::key`].
+    pub fn key(self, key: impl Into<Key>) -> Element {
+        Element::from(self).key(key)
+    }
+}
+
+/// Where a list stands.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ListInfo {
+    /// The window follows the end of the feed.
+    pub at_end: bool,
+    /// Some text is selected.
+    pub selection: bool,
+    /// The search under way.
+    pub search: Option<SearchInfo>,
+    /// Final items left out of the terminal's history when the app started,
+    /// see [`super::Options::history_rows`].
+    pub omitted: usize,
+}
+
+enum Request {
+    Scroll(i32),
+    Pages(f32),
+    Start,
+    End,
+    Search(String),
+    Match(Toward),
+    Copy,
+    ClearSelection,
+}
+
+#[derive(Default)]
+pub(super) struct ListShared {
+    requests: Vec<Request>,
+    info: ListInfo,
+    subscribers: Vec<NodeId>,
+}
+
+/// Controls a [`List`]. `Copy`, with the rules of [`super::State`].
+pub struct ListHandle(pub(super) Handle<ListShared>);
+
+impl Clone for ListHandle {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl Copy for ListHandle {}
+
+impl PartialEq for ListHandle {
+    fn eq(&self, other: &Self) -> bool {
+        self.0 == other.0
+    }
+}
+
+impl ListHandle {
+    fn request(self, request: Request) {
+        if let Some(slot) = self.0.resolve() {
+            slot.value.borrow_mut().requests.push(request);
+            slot.store.mark_stale();
+        }
+    }
+
+    /// Moves the window down by `rows`, or up when negative.
+    pub fn scroll(self, rows: i32) {
+        self.request(Request::Scroll(rows));
+    }
+
+    /// Moves the window by its own height times `pages`, less two rows.
+    pub fn scroll_pages(self, pages: f32) {
+        self.request(Request::Pages(pages));
+    }
+
+    /// Goes to the first item.
+    pub fn to_start(self) {
+        self.request(Request::Start);
+    }
+
+    /// Goes to the end and follows it.
+    pub fn to_end(self) {
+        self.request(Request::End);
+    }
+
+    /// Searches for `query` from the window upwards and goes to the first
+    /// match. A query in lower case matches capitals too; an empty one ends
+    /// the search.
+    pub fn search(self, query: impl Into<String>) {
+        self.request(Request::Search(query.into()));
+    }
+
+    /// Goes to the next match towards the end.
+    pub fn next_match(self) {
+        self.request(Request::Match(Toward::End));
+    }
+
+    /// Goes to the next match towards the start.
+    pub fn previous_match(self) {
+        self.request(Request::Match(Toward::Start));
+    }
+
+    /// Copies the selected text to the clipboard.
+    pub fn copy_selection(self) {
+        self.request(Request::Copy);
+    }
+
+    /// Selects nothing.
+    pub fn clear_selection(self) {
+        self.request(Request::ClearSelection);
+    }
+
+    /// Where the list stands, for use in handlers. Components read it with
+    /// [`super::Scope::use_list_info`].
+    pub fn info(self) -> ListInfo {
+        self.0
+            .resolve()
+            .map(|slot| slot.value.borrow().info.clone())
+            .unwrap_or_default()
+    }
+
+    pub(super) fn subscribe(self, node: NodeId) -> ListInfo {
+        let slot = self.0.expect();
+        let mut shared = slot.value.borrow_mut();
+        if !shared.subscribers.contains(&node) {
+            shared.subscribers.push(node);
+        }
+        shared.info.clone()
+    }
+
+    fn publish(self, info: ListInfo) {
+        let Some(slot) = self.0.resolve() else {
+            return;
+        };
+        let mut shared = slot.value.borrow_mut();
+        if shared.info != info {
+            shared.info = info;
+            // Those still mounted subscribe again when they render.
+            for node in std::mem::take(&mut shared.subscribers) {
+                slot.store.mark_dirty(node);
+            }
+        }
+    }
+}
+
+/// Style laid over part of a text of an item.
+pub(super) struct Mark {
+    pub(super) text: u32,
+    pub(super) range: std::ops::Range<usize>,
+    pub(super) style: Style,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Position {
+    /// The last row shows the end of the feed.
+    End,
+    /// The first row shows this row of this item.
+    At { id: i64, row: i32 },
+}
+
+struct Item {
+    root: NodeId,
+    version: u64,
+    epoch: u64,
+    /// The width it was laid out at on its own.
+    width: Option<usize>,
+    height: i32,
+    texts: Vec<TextBox>,
+}
+
+/// Text to keep where it is when the width changes.
+#[derive(Clone, Copy)]
+struct Pin {
+    item: i64,
+    text: u32,
+    offset: usize,
+    /// The row that shows it, counted from the top of the window.
+    y: i32,
+}
+
+struct Visible {
+    id: i64,
+    index: usize,
+    /// Its first row, counted from the top of the window.
+    y: i32,
+}
+
+pub(super) struct ListNode {
+    spec: Rc<List>,
+    /// Rises when the element changes: every item renders again.
+    epoch: u64,
+    /// The element shows another feed; what is known about the old one is
+    /// void.
+    replaced: bool,
+    items: BTreeMap<i64, Item>,
+    position: Position,
+    width: usize,
+    height: i32,
+    visible: Vec<Visible>,
+    pin: Option<Pin>,
+    rect: Rect,
+    /// The last item written to the terminal's history.
+    written: Option<i64>,
+    omitted: usize,
+    /// Where a press may start a selection.
+    pressed: Option<Point>,
+    selection: Option<Selection>,
+    /// The pointer dragged the window along; the selection follows.
+    following: Option<(i32, i32)>,
+    search: Option<Search>,
+    reveal: Option<(i64, Hit)>,
+    live: Vec<NodeId>,
+}
+
+impl ListNode {
+    pub(super) fn new(spec: Rc<List>) -> Self {
+        Self {
+            spec,
+            epoch: 0,
+            replaced: false,
+            items: BTreeMap::new(),
+            position: Position::End,
+            width: 0,
+            height: 0,
+            visible: Vec::new(),
+            pin: None,
+            rect: Rect::default(),
+            written: None,
+            omitted: 0,
+            pressed: None,
+            selection: None,
+            following: None,
+            search: None,
+            reveal: None,
+            live: Vec::new(),
+        }
+    }
+
+    pub(super) fn update(&mut self, spec: Rc<List>) {
+        self.replaced |= self.spec.source.identity() != spec.source.identity();
+        self.epoch += 1;
+        self.spec = spec;
+    }
+
+    pub(super) fn gap(&self) -> u16 {
+        self.spec.gap
+    }
+
+    pub(super) fn roots(&self) -> impl Iterator<Item = NodeId> {
+        self.items.values().map(|item| item.root)
+    }
+
+    /// Unmounts the items `keep` rejects.
+    fn retain(&mut self, tree: &mut Tree, keep: impl Fn(i64) -> bool) {
+        self.items.retain(|&id, item| {
+            let kept = keep(id);
+            if !kept {
+                tree.unmount(item.root);
+            }
+            kept
+        });
+    }
+
+    fn check_source(&mut self, tree: &mut Tree) {
+        if self.replaced {
+            self.retain(tree, |_| false);
+            let epoch = self.epoch;
+            *self = Self::new(self.spec.clone());
+            self.epoch = epoch;
+        }
+    }
+
+    /// Mounts the item at `index`, or renders it again if it changed.
+    fn mount(&mut self, tree: &mut Tree, me: NodeId, index: usize) -> i64 {
+        let meta = self.spec.source.meta(index);
+        match self.items.get_mut(&meta.id) {
+            Some(item) if (item.version, item.epoch) == (meta.version, self.epoch) => {}
+            Some(item) => {
+                tree.update_item(item.root, self.spec.source.render(index));
+                item.version = meta.version;
+                item.epoch = self.epoch;
+            }
+            None => {
+                let root = tree.mount_item(me, self.spec.source.render(index));
+                self.items.insert(
+                    meta.id,
+                    Item {
+                        root,
+                        version: meta.version,
+                        epoch: self.epoch,
+                        width: None,
+                        height: 0,
+                        texts: Vec::new(),
+                    },
+                );
+            }
+        }
+        meta.id
+    }
+
+    /// Mounts and measures the item at `index`.
+    fn measure(&mut self, tree: &mut Tree, me: NodeId, index: usize) -> &Item {
+        let id = self.mount(tree, me, index);
+        let item = self.items.get_mut(&id).expect("just mounted");
+        if tree.needs_layout(item.root) || item.width != Some(self.width) {
+            item.height = tree.layout(item.root, self.width, None);
+            item.width = Some(self.width);
+            item.texts = tree.text_boxes(item.root);
+        }
+        item
+    }
+
+    /// Rows from the top of the item at `index` to the top of the next.
+    fn extent(&mut self, tree: &mut Tree, me: NodeId, index: usize) -> i32 {
+        let gap = if index + 1 < self.spec.source.len() {
+            i32::from(self.spec.gap)
+        } else {
+            0
+        };
+        self.measure(tree, me, index).height + gap
+    }
+
+    /// The place `rows` above row `row` of `index`, or the very start.
+    fn climb(
+        &mut self,
+        tree: &mut Tree,
+        me: NodeId,
+        mut index: usize,
+        mut row: i32,
+        rows: i32,
+    ) -> (usize, i32) {
+        row -= rows;
+        while row < 0 && index > 0 {
+            index -= 1;
+            row += self.extent(tree, me, index);
+        }
+        (index, row.max(0))
+    }
+
+    /// Lines up items from row `row` of `index` down. Returns the rows they
+    /// fill, at most the height of the window.
+    fn fill(&mut self, tree: &mut Tree, me: NodeId, index: usize, row: i32) -> i32 {
+        self.visible.clear();
+        let mut y = -row;
+        for index in index..self.spec.source.len() {
+            if y >= self.height {
+                return self.height + 1;
+            }
+            let extent = self.extent(tree, me, index);
+            if y + extent > 0 {
+                let id = self.spec.source.meta(index).id;
+                self.visible.push(Visible { id, index, y });
+            }
+            y += extent;
+        }
+        y
+    }
+
+    /// Carries out requests, places the window and mounts what it shows.
+    pub(super) fn window(&mut self, tree: &mut Tree, me: NodeId, width: i32, height: i32) {
+        self.check_source(tree);
+        let bar = usize::from(self.spec.scrollbar);
+        let width = (width.max(0) as usize).saturating_sub(bar);
+        let resized = std::mem::replace(&mut self.width, width) != width;
+        self.height = height;
+        if resized
+            && matches!(self.position, Position::At { .. })
+            && let Some((id, row)) = self.pinned_row(tree, me)
+        {
+            self.position = Position::At { id, row };
+        }
+        self.serve(tree, me);
+        self.reveal(tree, me);
+
+        let count = self.spec.source.len();
+        let (index, row) = match self.position {
+            Position::End => self.climb(tree, me, count, 0, height),
+            Position::At { id, row } => match self.spec.source.position(id) {
+                Ok(index) => self.climb(tree, me, index, row, 0),
+                Err(index) => (index, 0),
+            },
+        };
+        let filled = self.fill(tree, me, index, row);
+        if filled < height && self.position != Position::End {
+            let (index, row) = self.climb(tree, me, count, 0, height);
+            self.fill(tree, me, index, row);
+        }
+        let top = self.visible.first().map(|top| (top.id, -top.y));
+        self.position = match top {
+            Some((id, row)) if filled > height => Position::At { id, row },
+            _ => Position::End,
+        };
+        self.pin = top.and_then(|(id, row)| self.find_pin(tree, me, id, row));
+
+        let source = self.spec.source.clone();
+        let kept = match (self.visible.first(), self.visible.last()) {
+            (Some(first), Some(last)) => {
+                let end = (last.index + KEPT).min(count - 1);
+                source.meta(first.index.saturating_sub(KEPT)).id..=source.meta(end).id
+            }
+            _ => 1..=0,
+        };
+        self.retain(tree, |id| kept.contains(&id) && source.position(id).is_ok());
+        if let Some((x, y)) = self.following.take() {
+            self.extend(tree, x, y);
+        }
+        self.publish();
+    }
+
+    fn publish(&self) {
+        if let Some(handle) = self.spec.handle {
+            handle.publish(ListInfo {
+                at_end: self.position == Position::End,
+                selection: self.selection.as_ref().is_some_and(|s| !s.is_empty()),
+                search: self.search.as_ref().map(Search::info),
+                omitted: self.omitted,
+            });
+        }
+    }
+
+    /// Pins the first text shown when row `row` of an item is on top.
+    fn find_pin(&mut self, tree: &mut Tree, me: NodeId, item: i64, row: i32) -> Option<Pin> {
+        // While nothing else moves the window, the pin stays the same through
+        // any number of widths; taking a new one each time would drift.
+        if let Some(pin) = self.pin
+            && self.pinned_row(tree, me) == Some((item, row))
+        {
+            return Some(pin);
+        }
+        let texts = &self.items.get(&item)?.texts;
+        let (ordinal, text) = texts
+            .iter()
+            .enumerate()
+            .find(|(_, text)| text.rect.y1 > row)?;
+        let (lines, _) = tree.text_mut(text.node).lines(text.rect.width());
+        let line = (row - text.rect.y0).max(0);
+        Some(Pin {
+            item,
+            text: ordinal as u32,
+            offset: lines.rows.get(line as usize)?.range().start,
+            y: text.rect.y0 + line - row,
+        })
+    }
+
+    /// The item and its row that belong on top for the pin to be in place.
+    fn pinned_row(&mut self, tree: &mut Tree, me: NodeId) -> Option<(i64, i32)> {
+        let pin = self.pin?;
+        let index = self.spec.source.position(pin.item).ok()?;
+        let row = self.row_of(tree, me, index, pin.text, pin.offset)?;
+        Some((pin.item, row - pin.y))
+    }
+
+    /// The row of an item that shows byte `offset` of one of its texts.
+    fn row_of(
+        &mut self,
+        tree: &mut Tree,
+        me: NodeId,
+        index: usize,
+        ordinal: u32,
+        offset: usize,
+    ) -> Option<i32> {
+        let text = self.measure(tree, me, index).texts.get(ordinal as usize)?;
+        let (lines, _) = tree.text_mut(text.node).lines(text.rect.width());
+        Some(text.rect.y0 + lines.row_of(offset) as i32)
+    }
+
+    fn serve(&mut self, tree: &mut Tree, me: NodeId) {
+        let requests = self
+            .spec
+            .handle
+            .and_then(|handle| handle.0.resolve())
+            .map(|slot| std::mem::take(&mut slot.value.borrow_mut().requests))
+            .unwrap_or_default();
+        for request in requests {
+            match request {
+                Request::Scroll(rows) => self.scroll(rows),
+                Request::Pages(pages) => {
+                    self.scroll(((self.height - 2).max(1) as f32 * pages) as i32);
+                }
+                Request::Start => {
+                    if self.spec.source.len() > 0 {
+                        let id = self.spec.source.meta(0).id;
+                        self.position = Position::At { id, row: 0 };
+                    }
+                }
+                Request::End => self.position = Position::End,
+                Request::Search(query) => self.start_search(query),
+                Request::Match(toward) => {
+                    if let Some(search) = &mut self.search {
+                        search.want(toward);
+                    }
+                }
+                Request::Copy => {
+                    if let Some(text) = self.selected_text(tree, me) {
+                        tree.store.screen.copy(text);
+                    }
+                }
+                Request::ClearSelection => self.selection = None,
+            }
+        }
+    }
+
+    /// Moves the window; what it shows is worked out by [`Self::window`].
+    pub(super) fn scroll(&mut self, rows: i32) {
+        let from = match self.position {
+            Position::At { id, row } => Some((id, row)),
+            Position::End if rows >= 0 => None,
+            Position::End => self.visible.first().map(|top| (top.id, -top.y)),
+        };
+        if let Some((id, row)) = from {
+            let row = row.saturating_add(rows);
+            self.position = Position::At { id, row };
+        }
+    }
+
+    // Inline mode
+
+    /// Mounts the items that may still change into the list's own layout.
+    pub(super) fn show_live(&mut self, tree: &mut Tree, me: NodeId) {
+        self.check_source(tree);
+        let live = self.first_live();
+        self.live.clear();
+        for index in live..self.spec.source.len() {
+            let id = self.mount(tree, me, index);
+            let item = self.items.get_mut(&id).expect("just mounted");
+            item.width = None;
+            self.live.push(item.root);
+        }
+        let lead = if self.unwritten().start < live || self.written.is_some() {
+            usize::from(self.spec.gap)
+        } else {
+            0
+        };
+        let lead = if self.live.is_empty() { 0 } else { lead };
+        tree.set_live_items(me, &self.live, lead, self.spec.gap);
+        self.publish();
+    }
+
+    /// Items not in the terminal's history yet.
+    fn unwritten(&self) -> std::ops::Range<usize> {
+        let start = self.written.map_or(0, |id| {
+            let source = &self.spec.source;
+            source.position(id).map_or_else(|next| next, |at| at + 1)
+        });
+        start..self.spec.source.len()
+    }
+
+    fn first_live(&self) -> usize {
+        let mut unwritten = self.unwritten();
+        let end = unwritten.end;
+        unwritten
+            .find(|&index| !self.spec.source.meta(index).sealed)
+            .unwrap_or(end)
+    }
+
+    /// Draws the final items that are not in the terminal's history yet, at
+    /// most about `limit` rows of them the first time.
+    pub(super) fn draw_final(
+        &mut self,
+        tree: &mut Tree,
+        me: NodeId,
+        pool: &mut Pool,
+        columns: usize,
+        limit: usize,
+    ) -> Vec<Buffer> {
+        let mut start = self.unwritten().start;
+        let end = self.first_live();
+        let hosts: Vec<_> = tree.ancestors(me).collect();
+        let x = hosts
+            .into_iter()
+            .filter(|&id| tree.is_host(id))
+            .map(|id| tree.rect(id).x0)
+            .sum();
+        self.width = tree.rect(me).width() as usize;
+        if self.written.is_none() {
+            let (first, mut rows) = (start, 0_usize);
+            start = end;
+            while start > first && rows < limit {
+                start -= 1;
+                rows += self.extent(tree, me, start) as usize;
+            }
+            self.omitted = start - first;
+        }
+        let mut drawn = Vec::with_capacity(end - start);
+        for index in start..end {
+            let id = self.spec.source.meta(index).id;
+            let gap = i32::from(self.spec.gap);
+            let lead = if self.written.is_some() { gap } else { 0 };
+            let item = self.measure(tree, me, index);
+            let (root, height) = (item.root, item.height);
+            let mut buffer = Buffer::new(columns, (height + lead) as usize);
+            let bounds = buffer.bounds();
+            Painter::new(tree, pool, &mut buffer).root(root, (x, lead), bounds, &[]);
+            drawn.push(buffer);
+            self.written = Some(id);
+        }
+        let live = self.first_live();
+        let source = self.spec.source.clone();
+        self.retain(tree, |id| source.position(id).is_ok_and(|at| at >= live));
+        self.publish();
+        drawn
+    }
+
+    // Drawing
+
+    pub(super) fn paint(&mut self, painter: &mut Painter, rect: Rect, seen: Rect) {
+        self.rect = rect;
+        if painter.tree.store.screen.mode() == Mode::Inline {
+            for &root in &self.live {
+                let local = painter.tree.rect(root);
+                let origin = (rect.x0 + local.x0, rect.y0 + local.y0);
+                painter.root(root, origin, seen, &[]);
+            }
+            return;
+        }
+        let window = Rect {
+            x1: rect.x0 + self.width as i32,
+            ..rect
+        };
+        for visible in &self.visible {
+            let marks = self.marks(painter.tree, visible.id);
+            let origin = (rect.x0, rect.y0 + visible.y);
+            let root = self.items[&visible.id].root;
+            painter.root(root, origin, window.intersect(seen), &marks);
+        }
+        if self.spec.scrollbar {
+            self.paint_scrollbar(painter, rect, seen);
+        }
+    }
+
+    /// The bar measures in items: rows are not known for those never shown.
+    fn paint_scrollbar(&self, painter: &mut Painter, rect: Rect, seen: Rect) {
+        let (Some(first), Some(last)) = (self.visible.first(), self.visible.last()) else {
+            return;
+        };
+        let count = self.spec.source.len() as f32;
+        let part = |visible: &Visible, y: i32| {
+            let height = self.items[&visible.id].height.max(1) as f32;
+            let inside = ((y - visible.y) as f32 / height).clamp(0.0, 1.0);
+            (visible.index as f32 + inside) / count
+        };
+        let (start, end) = (part(first, 0), part(last, self.height));
+        if start <= 0.0 && end >= 1.0 {
+            return;
+        }
+        let rows = self.height as f32;
+        let size = ((rows * (end - start)).round() as i32).clamp(1, self.height);
+        let free = self.height - size;
+        let top = match self.position {
+            Position::End => free,
+            _ => ((rows * start).round() as i32).min((free - 1).max(0)),
+        };
+        for y in top..top + size {
+            let at = (rect.x1 - 1, rect.y0 + y);
+            painter.glyph(at, '┃', &Style::new().dim(), seen);
+        }
+    }
+
+    fn marks(&self, tree: &Tree, id: i64) -> Vec<Mark> {
+        let mut marks = Vec::new();
+        let texts = &self.items[&id].texts;
+        if let Some(search) = &self.search {
+            for (index, hit) in search.hits(id).iter().enumerate() {
+                let Some(text) = texts.get(hit.text as usize) else {
+                    continue;
+                };
+                let content = tree.text(text.node).content();
+                let floor = |offset| super::text::floor_offset(content, offset);
+                marks.push(Mark {
+                    text: hit.text,
+                    range: floor(hit.range.start)..floor(hit.range.end),
+                    style: if search.is_current(id, index) {
+                        self.spec.current_match.clone()
+                    } else {
+                        self.spec.matches.clone()
+                    },
+                });
+            }
+        }
+        if let Some(selection) = &self.selection {
+            let (first, last) = selection.items();
+            if (first..=last).contains(&id) {
+                marks.extend(texts.iter().enumerate().filter_map(|(ordinal, text)| {
+                    let content = tree.text(text.node).content();
+                    let range = selection.slice(id, ordinal as u32, content)?;
+                    Some(Mark {
+                        text: ordinal as u32,
+                        range,
+                        style: self.spec.selection.clone(),
+                    })
+                }));
+            }
+        }
+        marks
+    }
+
+    // Selection
+
+    /// The text at a place on the screen, or the nearest one above it.
+    fn point_at(&self, tree: &mut Tree, x: i32, y: i32) -> Option<Point> {
+        let x = x - self.rect.x0;
+        let y = (y - self.rect.y0).clamp(0, (self.height - 1).max(0));
+        let visible = self.visible.iter().rev().find(|item| item.y <= y)?;
+        let y = y - visible.y;
+        let texts = &self.items.get(&visible.id)?.texts;
+        let on_row = |text: &&TextBox| (text.rect.y0..text.rect.y1).contains(&y);
+        let beside = texts
+            .iter()
+            .filter(on_row)
+            .rfind(|text| text.rect.x0 <= x)
+            .or_else(|| texts.iter().find(on_row));
+        let above = || {
+            texts
+                .iter()
+                .filter(|text| text.rect.y1 <= y)
+                .max_by_key(|text| text.rect.y1)
+        };
+        let point = |text: u32, range| Point {
+            item: visible.id,
+            text,
+            range,
+        };
+        let Some(text) = beside.or_else(above) else {
+            return Some(point(0, 0..0));
+        };
+        let node = tree.text_mut(text.node);
+        let ordinal = node.ordinal.unwrap_or(0);
+        let (lines, content) = node.lines(text.rect.width());
+        Some(if y < text.rect.y1 {
+            let row = (y - text.rect.y0) as usize;
+            let column = (x - text.rect.x0).max(0) as usize;
+            point(ordinal, lines.cluster_at(content, row, column))
+        } else {
+            point(ordinal, content.len()..content.len())
+        })
+    }
+
+    fn widen(&self, tree: &Tree, mut point: Point, unit: Unit) -> Point {
+        let text = self
+            .items
+            .get(&point.item)
+            .and_then(|item| item.texts.get(point.text as usize));
+        if let Some(text) = text {
+            let content = tree.text(text.node).content();
+            match unit {
+                Unit::Cell => {}
+                Unit::Word => point.range = word_around(content, point.range.start),
+                Unit::Line => point.range = line_around(content, point.range.start),
+            }
+        }
+        point
+    }
+
+    /// A press at a place on the screen; `clicks` counts quick repeats.
+    pub(super) fn press(&mut self, tree: &mut Tree, x: i32, y: i32, clicks: u32) {
+        self.selection = None;
+        self.pressed = self.point_at(tree, x, y);
+        let unit = match clicks {
+            1 => return,
+            2 => Unit::Word,
+            _ => Unit::Line,
+        };
+        if let Some(point) = self.pressed.take() {
+            let point = self.widen(tree, point, unit);
+            self.selection = Some(Selection {
+                unit,
+                anchor: point.clone(),
+                head: point,
+            });
+        }
+    }
+
+    /// The pointer moved with the button held.
+    pub(super) fn extend(&mut self, tree: &mut Tree, x: i32, y: i32) {
+        let Some(head) = self.point_at(tree, x, y) else {
+            return;
+        };
+        match &self.selection {
+            Some(selection) => {
+                let unit = selection.unit;
+                let head = self.widen(tree, head, unit);
+                if let Some(selection) = &mut self.selection {
+                    selection.head = head;
+                }
+            }
+            None => {
+                self.selection = self.pressed.take().map(|anchor| Selection {
+                    unit: Unit::Cell,
+                    anchor,
+                    head,
+                });
+            }
+        }
+    }
+
+    pub(super) fn deselect(&mut self) {
+        self.selection = None;
+    }
+
+    /// Whether a drag to row `y` of the screen scrolls the window.
+    pub(super) fn is_at_edge(&self, y: i32) -> bool {
+        y <= self.rect.y0 || y >= self.rect.y1 - 1
+    }
+
+    /// Scrolls towards the edge the pointer is at, faster further out, and
+    /// takes the selection along.
+    pub(super) fn drag_scroll(&mut self, x: i32, y: i32) {
+        let rows = if y <= self.rect.y0 {
+            (y - self.rect.y0 - 1).max(-5)
+        } else {
+            (y - self.rect.y1 + 2).min(5)
+        };
+        self.scroll(rows);
+        self.following = Some((x, y));
+    }
+
+    /// The button went up. Returns what to call with the selected text.
+    pub(super) fn release(
+        &mut self,
+        tree: &mut Tree,
+        me: NodeId,
+    ) -> Option<(SelectHandler, String)> {
+        self.pressed = None;
+        let handler = self.spec.on_select.clone()?;
+        Some((handler, self.selected_text(tree, me)?))
+    }
+
+    /// The selected text as it was written: wrapped lines are whole, and
+    /// texts below each other stand on lines of their own, with one blank line
+    /// where there were any.
+    fn selected_text(&mut self, tree: &mut Tree, me: NodeId) -> Option<String> {
+        let selection = self.selection.clone().filter(|s| !s.is_empty())?;
+        let source = self.spec.source.clone();
+        let (first, last) = selection.items();
+        let start = source.position(first).unwrap_or_else(|next| next);
+        let end = source.position(last).map_or_else(|next| next, |at| at + 1);
+        let mut output = String::new();
+        let mut previous: Option<Rect> = None;
+        let mut top = 0;
+        for index in start..end {
+            let id = source.meta(index).id;
+            let mounted = self.items.contains_key(&id);
+            let extent = self.extent(tree, me, index);
+            for (ordinal, text) in self.items[&id].texts.iter().enumerate() {
+                let content = tree.text(text.node).content();
+                let Some(range) = selection.slice(id, ordinal as u32, content) else {
+                    continue;
+                };
+                let rect = Rect {
+                    y0: text.rect.y0 + top,
+                    y1: text.rect.y1 + top,
+                    ..text.rect
+                };
+                output.push_str(match previous {
+                    None => "",
+                    Some(previous) if rect.y0 > previous.y1 => "\n\n",
+                    Some(previous) if rect.y0 == previous.y1 => "\n",
+                    Some(previous) if rect.x0 >= previous.x1 => " ",
+                    Some(_) => "\n",
+                });
+                output.push_str(&content[range]);
+                previous = Some(rect);
+            }
+            top += extent;
+            if !mounted && let Some(item) = self.items.remove(&id) {
+                tree.unmount(item.root);
+            }
+        }
+        (!output.is_empty()).then_some(output)
+    }
+
+    // Search
+
+    fn start_search(&mut self, query: String) {
+        if query.is_empty() {
+            self.search = None;
+            self.reveal = None;
+            return;
+        }
+        if self.search.as_ref().is_some_and(|s| s.query == query) {
+            return;
+        }
+        let near = self.search.as_ref().map(Search::origin);
+        if let Some(from) = near.or_else(|| self.visible.last().map(|item| item.id)) {
+            self.search = Some(Search::new(query, from, self.spec.source.revision()));
+        }
+    }
+
+    /// Whether a search has items to look at.
+    pub(super) fn is_searching(&self) -> bool {
+        let source = &*self.spec.source;
+        let search = self.search.as_ref();
+        search.is_some_and(|search| !search.is_done() || search.is_behind(source))
+    }
+
+    /// Searches a bit further.
+    pub(super) fn search_step(&mut self, tree: &mut Tree, me: NodeId) {
+        if !self.is_searching() {
+            return;
+        }
+        let source = self.spec.source.clone();
+        let Some(search) = &mut self.search else {
+            return;
+        };
+        let store = tree.store.clone();
+        let found = search.step(&*source, |index| {
+            let mut texts: Vec<Text> = Vec::new();
+            loose_texts(&store, me, source.render(index), &mut texts);
+            texts
+        });
+        if found.is_some() {
+            self.reveal = found;
+        }
+        tree.store.mark_stale();
+    }
+
+    /// Brings the current match into view, in the middle if it was not there.
+    fn reveal(&mut self, tree: &mut Tree, me: NodeId) {
+        let Some((id, hit)) = self.reveal.take() else {
+            return;
+        };
+        let Ok(index) = self.spec.source.position(id) else {
+            return;
+        };
+        let Some(row) = self.row_of(tree, me, index, hit.text, hit.range.start) else {
+            return;
+        };
+        let seen = self
+            .visible
+            .iter()
+            .any(|item| item.id == id && (0..self.height).contains(&(item.y + row)));
+        if !seen {
+            let row = row - self.height / 2;
+            self.position = Position::At { id, row };
+        }
+    }
+}

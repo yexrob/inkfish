@@ -1,0 +1,658 @@
+//! Runs an interface one step at a time: input, updates, then a frame.
+
+use std::rc::Rc;
+use std::time::Duration;
+
+use super::cell::{Buffer, Pool};
+use super::element::Element;
+use super::event::{Code, Handled, KeyPress};
+use super::paint::{Painter, Target};
+use super::screen::{Mode, Output};
+use super::state::Store;
+use super::tree::{Kind, NodeId, Tree};
+use crate::input::keypress::parse_keypress;
+use crate::input::parser::{InputEvent, InputParser};
+use crate::input::{MouseButton, MouseEvent, MouseKind};
+use crate::runtime::ExitResult;
+use crate::terminal::Terminal;
+use crate::{ColorLevel, Error};
+
+/// A lone escape byte is the Escape key once nothing follows it this long.
+const ESCAPE_DELAY: Duration = Duration::from_millis(20);
+const DOUBLE_CLICK: Duration = Duration::from_millis(400);
+/// Between scroll steps while the pointer drags along an edge.
+const DRAG_SCROLL: Duration = Duration::from_millis(50);
+const WHEEL_ROWS: i32 = 3;
+
+/// How to run an app.
+#[derive(Clone, Debug)]
+pub struct Options {
+    /// How the interface is shown at first.
+    pub mode: Mode,
+    /// The most frames drawn per second.
+    pub max_fps: u32,
+    /// Ends the app when Ctrl+C reaches no handler that uses it up.
+    pub exit_on_ctrl_c: bool,
+    /// About how many rows of a long list go to the terminal's history when
+    /// the app starts inline.
+    pub history_rows: usize,
+}
+
+impl Default for Options {
+    fn default() -> Self {
+        Self {
+            mode: Mode::Inline,
+            max_fps: 60,
+            exit_on_ctrl_c: true,
+            history_rows: 1000,
+        }
+    }
+}
+
+/// When to call [`App::step`] again, unless input or an update comes first.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Next {
+    Wait,
+    At(Duration),
+    Exit,
+}
+
+struct Press {
+    at: (i32, i32),
+    time: Duration,
+    clicks: u32,
+    moved: bool,
+    list: Option<NodeId>,
+    /// The pointer is held at an edge of the list: when to scroll next, and
+    /// where the pointer is.
+    scroll: Option<(Duration, (i32, i32))>,
+}
+
+pub(crate) struct App {
+    // Dropped before the store its handles point into.
+    tree: Tree,
+    store: Rc<Store>,
+    terminal: Box<dyn Terminal>,
+    options: Options,
+    level: ColorLevel,
+    output: Output,
+    pool: Pool,
+    /// The mode the terminal is in.
+    mode: Mode,
+    /// The size the last frame was drawn for, and the one it had when the
+    /// main screen was last seen.
+    drawn_size: (u16, u16),
+    inline_size: (u16, u16),
+    targets: Vec<Target>,
+    parser: InputParser,
+    escape_at: Option<Duration>,
+    press: Option<Press>,
+    framed_at: Option<Duration>,
+    /// The terminal belongs to something else.
+    suspended: bool,
+}
+
+impl App {
+    pub(crate) fn new(
+        root: Element,
+        mut terminal: Box<dyn Terminal>,
+        level: ColorLevel,
+        options: Options,
+    ) -> Self {
+        let size = known_size(&*terminal);
+        let store = Store::new(options.mode, size);
+        terminal.set_raw_mode(true);
+        let mut app = Self {
+            tree: Tree::new(store.clone(), root),
+            store,
+            terminal,
+            level,
+            output: Output::default(),
+            pool: Pool::default(),
+            mode: Mode::Inline,
+            drawn_size: size,
+            inline_size: size,
+            targets: Vec::new(),
+            parser: InputParser::default(),
+            escape_at: None,
+            press: None,
+            framed_at: None,
+            suspended: false,
+            options,
+        };
+        app.write(b"\x1b[?2004h".to_vec());
+        app
+    }
+
+    pub(crate) fn queue(&self) -> &std::sync::Arc<crate::runtime::UpdateQueue> {
+        &self.store.queue
+    }
+
+    pub(crate) fn terminal(&mut self) -> &mut dyn Terminal {
+        &mut *self.terminal
+    }
+
+    // Input
+
+    pub(crate) fn input(&mut self, bytes: &[u8], now: Duration) {
+        for event in self.parser.push(bytes) {
+            match event {
+                InputEvent::Text(text) => self.key_bytes(&text),
+                InputEvent::Paste(text) => self.paste(&text),
+                InputEvent::Mouse(event) => self.mouse(event, now),
+                InputEvent::StringSequence(_) => {}
+            }
+            // The next event meets what this one changed.
+            self.tree.commit();
+        }
+        self.escape_at = self
+            .parser
+            .has_pending_escape()
+            .then_some(now + ESCAPE_DELAY);
+    }
+
+    fn key_bytes(&mut self, bytes: &str) {
+        let Some(key) = KeyPress::from_parsed(parse_keypress(bytes)) else {
+            return;
+        };
+        let handled = self.bubble(|look| look.on_key.as_ref().map(|f| f(&key)));
+        if !handled && self.options.exit_on_ctrl_c && key.is("ctrl+c") {
+            self.store.queue.request_exit(Ok(None));
+        }
+    }
+
+    fn paste(&mut self, text: &str) {
+        let handled = self.bubble(|look| look.on_paste.as_ref().map(|f| f(text)));
+        if !handled {
+            let key = KeyPress {
+                code: Code::Text(text.to_owned()),
+                ctrl: false,
+                alt: false,
+                shift: false,
+            };
+            self.bubble(|look| look.on_key.as_ref().map(|f| f(&key)));
+        }
+    }
+
+    /// Offers an event to the focused view and then those around it.
+    fn bubble(&self, offer: impl Fn(&super::element::Look) -> Option<Handled>) -> bool {
+        let Some(focused) = self.tree.focused() else {
+            return false;
+        };
+        self.tree
+            .ancestors(focused)
+            .filter_map(|id| self.tree.look(id))
+            .any(|look| offer(look) == Some(Handled::Yes))
+    }
+
+    fn mouse(&mut self, event: MouseEvent, now: Duration) {
+        if self.mode != Mode::Fullscreen {
+            return;
+        }
+        let at = (event.x, event.y);
+        match event.kind {
+            MouseKind::WheelUp => self.wheel(at, -WHEEL_ROWS),
+            MouseKind::WheelDown => self.wheel(at, WHEEL_ROWS),
+            MouseKind::Press(MouseButton::Left) => self.pressed(at, now),
+            MouseKind::Drag(MouseButton::Left) => self.dragged(at, now),
+            MouseKind::Release(_) => self.released(),
+            _ => {}
+        }
+    }
+
+    /// The topmost node at a place, and the list it is or belongs to.
+    fn target(&self, (x, y): (i32, i32)) -> (Option<NodeId>, Option<NodeId>) {
+        let node = self
+            .targets
+            .iter()
+            .rev()
+            .find(|target| target.rect.contains(x, y))
+            .map(|target| target.node);
+        let list = node.and_then(|node| {
+            self.tree
+                .ancestors(node)
+                .find(|&id| matches!(self.tree.node(id).kind, Kind::List(_)))
+        });
+        (node, list)
+    }
+
+    /// Lets a list work on the tree it is part of, if it is still there.
+    fn with_list<R>(
+        &mut self,
+        id: NodeId,
+        f: impl FnOnce(&mut super::list::ListNode, &mut Tree) -> R,
+    ) -> Option<R> {
+        if !self.tree.lists.contains(&id) {
+            return None;
+        }
+        let mut list = self.tree.take_list(id);
+        let result = f(&mut list, &mut self.tree);
+        self.tree.put_list(id, list);
+        self.store.mark_stale();
+        Some(result)
+    }
+
+    fn each_list(&mut self, mut f: impl FnMut(&mut super::list::ListNode, &mut Tree, NodeId)) {
+        for id in self.tree.lists.clone() {
+            let mut list = self.tree.take_list(id);
+            f(&mut list, &mut self.tree, id);
+            self.tree.put_list(id, list);
+        }
+    }
+
+    fn wheel(&mut self, at: (i32, i32), rows: i32) {
+        // Away from any list, the wheel means the only one there is.
+        let list = self.target(at).1.or(match *self.tree.lists {
+            [list] => Some(list),
+            _ => None,
+        });
+        if let Some(list) = list {
+            self.with_list(list, |list, _| list.scroll(rows));
+        }
+    }
+
+    fn pressed(&mut self, at: (i32, i32), now: Duration) {
+        let clicks = match &self.press {
+            Some(last) if last.at == at && now < last.time + DOUBLE_CLICK => last.clicks % 3 + 1,
+            _ => 1,
+        };
+        let list = self.target(at).1;
+        for other in self.tree.lists.clone() {
+            self.with_list(other, |node, tree| {
+                if Some(other) == list {
+                    node.press(tree, at.0, at.1, clicks);
+                } else {
+                    node.deselect();
+                }
+            });
+        }
+        self.press = Some(Press {
+            at,
+            time: now,
+            clicks,
+            moved: false,
+            list,
+            scroll: None,
+        });
+    }
+
+    fn dragged(&mut self, at: (i32, i32), now: Duration) {
+        let Some(press) = &mut self.press else {
+            return;
+        };
+        if press.at == at && !press.moved {
+            return;
+        }
+        press.moved = true;
+        let Some(list) = press.list else {
+            return;
+        };
+        let scrolls = self.with_list(list, |list, tree| {
+            list.extend(tree, at.0, at.1);
+            list.is_at_edge(at.1)
+        });
+        if let Some(press) = &mut self.press {
+            let due = press.scroll.map_or(now, |(due, _)| due);
+            press.scroll = (scrolls == Some(true)).then_some((due, at));
+        }
+    }
+
+    /// Keeps scrolling while the pointer is held at an edge.
+    fn scroll_at_edge(&mut self, now: Duration) {
+        if let Some(press) = &mut self.press
+            && let Some(list) = press.list
+            && let Some((due, at)) = press.scroll
+            && due <= now
+        {
+            press.scroll = Some((now + DRAG_SCROLL, at));
+            self.with_list(list, |list, _| list.drag_scroll(at.0, at.1));
+        }
+    }
+
+    fn released(&mut self) {
+        let Some(press) = &mut self.press else {
+            return;
+        };
+        press.scroll = None;
+        let (at, moved, clicks) = (press.at, press.moved, press.clicks);
+        if let Some(list) = press.list
+            && (moved || clicks > 1)
+        {
+            let selected = self.with_list(list, |node, tree| node.release(tree, list));
+            if let Some((handler, text)) = selected.flatten() {
+                handler(&text);
+            }
+        } else if !moved && let Some(node) = self.target(at).0 {
+            let handler = self
+                .tree
+                .ancestors(node)
+                .find_map(|id| self.tree.look(id)?.on_click.clone());
+            if let Some(handler) = handler {
+                handler();
+            }
+        }
+    }
+
+    // Steps
+
+    /// Checks the terminal's size after it may have changed.
+    pub(crate) fn resized(&mut self) {
+        let size = known_size(&*self.terminal);
+        if self.store.screen.set_size(size) {
+            self.store.screen_changed();
+        }
+    }
+
+    pub(crate) fn step(&mut self, now: Duration) -> Next {
+        if self.escape_at.is_some_and(|due| due <= now) {
+            self.escape_at = None;
+            if let Some(escape) = self.parser.flush_pending_escape() {
+                self.key_bytes(&escape);
+            }
+        }
+        self.store.queue.drain();
+        self.tree.commit();
+        if self.store.queue.has_exit() {
+            return Next::Exit;
+        }
+        self.scroll_at_edge(now);
+        self.each_list(|list, tree, id| list.search_step(tree, id));
+        let interval = Duration::from_secs(1) / self.options.max_fps.max(1);
+        let due = self.framed_at.map_or(now, |last| last + interval);
+        if self.store.has_work() && !self.suspended && due <= now {
+            self.framed_at = Some(now);
+            self.frame();
+            // Items mounted by the frame run their effects now.
+            self.tree.commit();
+        }
+        let frame = (self.store.has_work() && !self.suspended)
+            .then(|| self.framed_at.map_or(now, |last| last + interval));
+        let mut work = self.store.queue.has_pending();
+        self.each_list(|list, _, _| work |= list.is_searching());
+        [
+            frame,
+            work.then_some(now),
+            self.escape_at,
+            self.press.as_ref().and_then(|press| Some(press.scroll?.0)),
+        ]
+        .into_iter()
+        .flatten()
+        .min()
+        .map_or(Next::Wait, Next::At)
+    }
+
+    // Frames
+
+    fn frame(&mut self) {
+        let mut bytes = Vec::new();
+        if self.pool.trim() {
+            self.output.clear(&mut bytes);
+        }
+        self.fit(&mut bytes);
+        self.switch(self.store.screen.mode(), &mut bytes);
+        match self.mode {
+            Mode::Inline => self.frame_inline(false, &mut bytes),
+            Mode::Fullscreen => self.frame_fullscreen(&mut bytes),
+        }
+        for text in self.store.screen.take_copied() {
+            bytes.extend_from_slice(b"\x1b]52;c;");
+            base64(text.as_bytes(), &mut bytes);
+            bytes.extend_from_slice(b"\x1b\\");
+        }
+        self.present(bytes);
+    }
+
+    /// Runs `layout` until the interface no longer changes because of what
+    /// layout found out, such as where a list stands.
+    fn settle(&mut self, mut layout: impl FnMut(&mut Self)) {
+        for _ in 0..4 {
+            self.store.take_stale();
+            layout(self);
+            if !self.store.has_dirty() {
+                break;
+            }
+            self.tree.commit();
+        }
+    }
+
+    fn frame_fullscreen(&mut self, bytes: &mut Vec<u8>) {
+        let (columns, rows) = self.size();
+        self.settle(|app| {
+            app.tree.layout(app.tree.root, columns, Some(rows));
+            app.each_list(|list, tree, id| {
+                let rect = tree.rect(id);
+                list.window(tree, id, rect.width(), rect.height());
+            });
+        });
+        let (live, cursor) = self.paint(columns, rows, 0);
+        self.output
+            .render(&[], live, cursor, rows, (&self.pool, self.level), bytes);
+    }
+
+    fn frame_inline(&mut self, last: bool, bytes: &mut Vec<u8>) {
+        let (columns, rows) = self.size();
+        let mut height = 0;
+        self.settle(|app| {
+            app.each_list(|list, tree, id| list.show_live(tree, id));
+            height = app.tree.layout(app.tree.root, columns, None) as usize;
+        });
+        let mut history = Vec::new();
+        let mut pool = std::mem::take(&mut self.pool);
+        let limit = self.options.history_rows;
+        self.each_list(|list, tree, id| {
+            history.extend(list.draw_final(tree, id, &mut pool, columns, limit));
+        });
+        self.pool = pool;
+        // Rows above the screen could not be erased again, so they wait until
+        // their items are final or the app ends.
+        let rows = if last { usize::MAX } else { rows };
+        let shown = height.clamp(1, rows);
+        if last && height > self.output.height() {
+            self.output.clear(bytes);
+        }
+        let (live, cursor) = self.paint(columns, shown, height.saturating_sub(shown));
+        self.output.render(
+            &history,
+            live,
+            cursor.filter(|_| !last),
+            rows,
+            (&self.pool, self.level),
+            bytes,
+        );
+    }
+
+    fn size(&self) -> (usize, usize) {
+        let (columns, rows) = self.store.screen.size();
+        (usize::from(columns), usize::from(rows))
+    }
+
+    fn paint(
+        &mut self,
+        columns: usize,
+        rows: usize,
+        above: usize,
+    ) -> (Buffer, Option<(usize, usize)>) {
+        let mut buffer = Buffer::new(columns, rows);
+        let bounds = buffer.bounds();
+        let root = self.tree.root;
+        let mut painter = Painter::new(&mut self.tree, &mut self.pool, &mut buffer);
+        painter.root(root, (0, -(above as i32)), bounds, &[]);
+        let cursor = painter.cursor;
+        self.targets = painter.targets;
+        (buffer, cursor)
+    }
+
+    /// Accounts for what a new size did to the last frame.
+    fn fit(&mut self, bytes: &mut Vec<u8>) {
+        let size = self.store.screen.size();
+        let previous = std::mem::replace(&mut self.drawn_size, size);
+        if previous == size {
+            return;
+        }
+        match self.mode {
+            Mode::Inline => {
+                let previous = (usize::from(previous.0), usize::from(previous.1));
+                self.output.resize(previous, self.size(), bytes);
+            }
+            Mode::Fullscreen => {
+                bytes.extend_from_slice(b"\x1b[0m\x1b[2J\x1b[H");
+                self.output.forget();
+            }
+        }
+    }
+
+    /// Moves the terminal to the main or the alternate screen.
+    fn switch(&mut self, mode: Mode, bytes: &mut Vec<u8>) {
+        if self.mode == mode {
+            return;
+        }
+        match mode {
+            Mode::Fullscreen => {
+                self.output.clear(bytes);
+                bytes.extend_from_slice(ENTER);
+                self.inline_size = self.store.screen.size();
+            }
+            Mode::Inline => {
+                bytes.extend_from_slice(LEAVE);
+                let size = self.store.screen.size();
+                if size != self.inline_size {
+                    // The cursor may be anywhere after a resize; the bottom
+                    // row is safe to go on from.
+                    bytes.extend_from_slice(format!("\x1b[{};1H\r\n", size.1).as_bytes());
+                }
+                self.output.forget();
+            }
+        }
+        self.targets.clear();
+        self.press = None;
+        self.mode = mode;
+        self.tree.set_mode(mode);
+    }
+
+    fn present(&mut self, mut bytes: Vec<u8>) {
+        if !bytes.is_empty() {
+            bytes.splice(..0, b"\x1b[?2026h".iter().copied());
+            bytes.extend_from_slice(b"\x1b[?2026l");
+            self.write(bytes);
+        }
+    }
+
+    fn write(&mut self, bytes: Vec<u8>) {
+        let mut restore = Vec::new();
+        self.restore(&mut restore);
+        self.terminal.write(&bytes, &restore);
+    }
+
+    /// Gives the terminal back as it was, wherever the app stops.
+    fn restore(&self, bytes: &mut Vec<u8>) {
+        bytes.extend_from_slice(b"\x1b[?2026l\x1b[0m");
+        if self.mode == Mode::Fullscreen {
+            bytes.extend_from_slice(LEAVE);
+            bytes.extend_from_slice(b"\x1b[?25h");
+        } else {
+            self.output.park(bytes);
+        }
+        bytes.extend_from_slice(b"\x1b[?2004l");
+    }
+
+    // The end, and pauses
+
+    /// Hands the terminal over; the frame is gone until [`Self::resume`].
+    pub(crate) fn suspend(&mut self) {
+        let mut bytes = Vec::new();
+        self.output.clear(&mut bytes);
+        self.restore(&mut bytes);
+        self.terminal.write(&bytes, &[]);
+        self.terminal.set_raw_mode(false);
+        self.suspended = true;
+    }
+
+    pub(crate) fn resume(&mut self) {
+        self.terminal.set_raw_mode(true);
+        let mut bytes = b"\x1b[?2004h".to_vec();
+        self.output = Output::default();
+        if self.mode == Mode::Fullscreen {
+            bytes.extend_from_slice(ENTER);
+        }
+        self.suspended = false;
+        self.write(bytes);
+        self.store.mark_stale();
+        self.resized();
+        self.drawn_size = self.store.screen.size();
+        self.inline_size = self.drawn_size;
+    }
+
+    /// Draws the last frame, unmounts and gives the terminal back.
+    pub(crate) fn finish(mut self) -> ExitResult {
+        let result = self.store.queue.take_exit().unwrap_or(Ok(None));
+        self.store.queue.close();
+        if !self.suspended {
+            let mut bytes = Vec::new();
+            if self.options.mode == Mode::Inline {
+                self.store.screen.set_mode(Mode::Inline);
+                self.fit(&mut bytes);
+                self.switch(Mode::Inline, &mut bytes);
+                self.frame_inline(true, &mut bytes);
+            }
+            self.present(bytes);
+            let mut restore = Vec::new();
+            self.restore(&mut restore);
+            self.terminal.write(&restore, &[]);
+            self.terminal.set_raw_mode(false);
+        }
+        self.tree.unmount(self.tree.root);
+        match self.terminal.take_error() {
+            Some(error) if result.is_ok() => Err(Error::Io(error)),
+            _ => result,
+        }
+    }
+
+    /// The rows of the last frame, as text.
+    pub(crate) fn rows(&self) -> Vec<String> {
+        self.output.text(&self.pool)
+    }
+}
+
+/// Alternate screen, mouse buttons with drags, coordinates in decimal.
+const ENTER: &[u8] = b"\x1b[?1049h\x1b[2J\x1b[H\x1b[?1002h\x1b[?1006h";
+const LEAVE: &[u8] = b"\x1b[?1006l\x1b[?1002l\x1b[?1049l";
+
+fn known_size(terminal: &dyn Terminal) -> (u16, u16) {
+    let (columns, rows) = terminal.size().unwrap_or_default();
+    let known = |value, fallback| if value == 0 { fallback } else { value };
+    (known(columns, 80), known(rows, 24))
+}
+
+fn base64(input: &[u8], output: &mut Vec<u8>) {
+    const DIGITS: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    for chunk in input.chunks(3) {
+        let bits = chunk
+            .iter()
+            .chain([&0, &0])
+            .take(3)
+            .fold(0, |bits, &byte| bits << 8 | u32::from(byte));
+        for digit in 0..4 {
+            output.push(if digit <= chunk.len() {
+                DIGITS[(bits >> (18 - 6 * digit)) as usize & 63]
+            } else {
+                b'='
+            });
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn base64_pads_short_ends() {
+        let encode = |text: &str| {
+            let mut output = Vec::new();
+            super::base64(text.as_bytes(), &mut output);
+            String::from_utf8(output).unwrap()
+        };
+        assert_eq!(encode("Man"), "TWFu");
+        assert_eq!(encode("Ma"), "TWE=");
+        assert_eq!(encode("M"), "TQ==");
+        assert_eq!(encode("你好"), "5L2g5aW9");
+    }
+}

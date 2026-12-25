@@ -487,9 +487,9 @@ impl Lines {
             .saturating_sub(1)
     }
 
-    /// The column where `offset` starts on its row.
-    pub(super) fn column_of(&self, text: &str, offset: usize) -> usize {
-        let line = self.rows[self.row_of(offset)].range();
+    /// The column where `offset` starts on `row`.
+    pub(super) fn column_on(&self, text: &str, row: usize, offset: usize) -> usize {
+        let line = self.rows[row].range();
         width(text, line.start..offset.clamp(line.start, line.end))
     }
 
@@ -510,6 +510,72 @@ impl Lines {
     }
 }
 
+/// The lines of one text at the widths layout asks about.
+#[derive(Default)]
+pub(super) struct Shape {
+    natural: Option<Lines>,
+    wrapped: Option<(usize, Lines)>,
+    min_width: Option<usize>,
+}
+
+impl Shape {
+    /// The width without wrapping.
+    pub(super) fn natural_width(&mut self, text: &Text) -> usize {
+        self.natural
+            .get_or_insert_with(|| text.lines(usize::MAX))
+            .width
+    }
+
+    /// The width of the longest word, below which siblings give way first.
+    /// Words longer than sixteen columns break instead.
+    pub(super) fn min_width(&mut self, text: &Text) -> usize {
+        *self.min_width.get_or_insert_with(|| {
+            if text.wrap != Wrap::Word {
+                return 0;
+            }
+            let (mut longest, mut word) = (0, 0);
+            let mut previous: Option<Cluster> = None;
+            for cluster in clusters(&text.content, 0..text.content.len()) {
+                let broken = cluster.is_space()
+                    || cluster.text == "\n"
+                    || previous.is_some_and(|p| breaks_between(&p, &cluster));
+                if broken {
+                    word = 0;
+                }
+                if !cluster.is_space() {
+                    word += cluster.width;
+                }
+                longest = longest.max(word);
+                if longest >= 16 {
+                    return 16;
+                }
+                previous = Some(cluster);
+            }
+            longest
+        })
+    }
+
+    pub(super) fn at(&mut self, text: &Text, columns: usize) -> &Lines {
+        if self.natural.as_ref().is_some_and(|l| l.width <= columns) {
+            return self.natural.as_ref().expect("checked above");
+        }
+        if self.wrapped.as_ref().is_none_or(|(at, _)| *at != columns) {
+            self.wrapped = Some((columns, text.lines(columns)));
+        }
+        &self.wrapped.as_ref().expect("filled above").1
+    }
+}
+
+/// `offset` moved back to the end of the text or the start of a character.
+/// Offsets kept while an item changes can point past or into one.
+pub(super) fn floor_offset(text: &str, offset: usize) -> usize {
+    let mut offset = offset.min(text.len());
+    while !text.is_char_boundary(offset) {
+        offset -= 1;
+    }
+    offset
+}
+
 fn width(text: &str, range: Range<usize>) -> usize {
     clusters(text, range).fold(0, |column, cluster| column + cluster.width_at(column))
 }
@@ -525,7 +591,10 @@ pub(super) fn word_around(text: &str, offset: usize) -> Range<usize> {
     let Some(here) = text[offset..].chars().next().map(class) else {
         return offset..offset;
     };
-    if matches!(here, 0 | 3) {
+    if here == 0 {
+        return offset..offset;
+    }
+    if here == 3 {
         let cluster = clusters(text, offset..text.len()).next();
         return offset..cluster.map_or(offset, |cluster| cluster.end());
     }
@@ -612,7 +681,7 @@ mod tests {
             for (row, line) in lines.rows.iter().enumerate() {
                 for cluster in clusters(text, line.range()) {
                     assert_eq!(lines.row_of(cluster.start), row);
-                    let column = lines.column_of(text, cluster.start);
+                    let column = lines.column_on(text, row, cluster.start);
                     assert_eq!(
                         lines.cluster_at(text, row, column),
                         cluster.start..cluster.end(),

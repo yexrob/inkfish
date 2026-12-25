@@ -1,0 +1,567 @@
+//! The next core, judged by what a terminal emulator shows.
+
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+use std::time::Duration;
+
+use ink_rs::next::testing::Harness;
+use ink_rs::next::{
+    Element, Feed, Handled, Inset, ItemId, List, ListHandle, Mode, Options, Scope, Screen, State,
+    Style, Text, View, component,
+};
+use ink_rs::{BorderStyle, Color};
+
+struct Terminal {
+    harness: Harness,
+    parser: vt100::Parser,
+    size: (u16, u16),
+}
+
+impl Terminal {
+    fn new(columns: u16, rows: u16, mode: Mode, root: impl Into<Element>) -> Self {
+        let options = Options {
+            mode,
+            ..Options::default()
+        };
+        let mut terminal = Self {
+            harness: Harness::new(columns, rows, options, root),
+            parser: vt100::Parser::new(rows, columns, 10_000),
+            size: (columns, rows),
+        };
+        terminal.sync();
+        terminal
+    }
+
+    /// Shows the app's output and returns it.
+    fn sync(&mut self) -> String {
+        let output = self.harness.take_output();
+        self.parser.process(output.as_bytes());
+        output
+    }
+
+    fn input(&mut self, bytes: &str) -> String {
+        self.harness.input(bytes);
+        self.sync()
+    }
+
+    fn act(&mut self, f: impl FnOnce()) -> String {
+        f();
+        // A request is served by one frame, and a search shows in the next.
+        self.harness.advance(Duration::from_millis(50));
+        self.sync()
+    }
+
+    fn resize(&mut self, columns: u16, rows: u16) {
+        self.parser.screen_mut().set_size(rows, columns);
+        self.size = (columns, rows);
+        self.harness.resize(columns, rows);
+        self.sync();
+    }
+
+    fn mouse(&mut self, button: u8, x: u16, y: u16, down: bool) -> String {
+        let end = if down { 'M' } else { 'm' };
+        self.input(&format!("\x1b[<{button};{};{}{end}", x + 1, y + 1))
+    }
+
+    fn rows(&self) -> Vec<String> {
+        self.parser.screen().rows(0, self.size.0).collect()
+    }
+
+    fn row(&self, y: usize) -> String {
+        self.rows()[y].clone()
+    }
+
+    /// The row and column of the first place that shows `text`.
+    fn find(&self, text: &str) -> Option<(u16, u16)> {
+        self.rows().iter().enumerate().find_map(|(y, row)| {
+            let x = row[..row.find(text)?].chars().count();
+            Some((x as u16, y as u16))
+        })
+    }
+
+    /// History and screen, as someone scrolling back would read them.
+    fn transcript(&mut self) -> Vec<String> {
+        let (columns, rows) = self.size;
+        self.parser.screen_mut().set_scrollback(usize::MAX);
+        let mut above = self.parser.screen().scrollback();
+        let mut output = Vec::new();
+        while above > 0 {
+            self.parser.screen_mut().set_scrollback(above);
+            let count = above.min(usize::from(rows));
+            output.extend(self.parser.screen().rows(0, columns).take(count));
+            above -= count;
+        }
+        self.parser.screen_mut().set_scrollback(0);
+        output.extend(self.rows());
+        while output.last().is_some_and(String::is_empty) {
+            output.pop();
+        }
+        output
+    }
+}
+
+/// Lets a test hold what the components made.
+#[derive(Clone)]
+struct Handles {
+    feed: Feed<String>,
+    list: ListHandle,
+    screen: Screen,
+}
+
+type Out = Rc<RefCell<Option<Handles>>>;
+
+#[derive(Clone)]
+struct Chat {
+    items: Rc<Vec<String>>,
+    out: Out,
+    renders: Rc<Cell<usize>>,
+    copied: Rc<RefCell<Vec<String>>>,
+}
+
+impl PartialEq for Chat {
+    fn eq(&self, other: &Self) -> bool {
+        Rc::ptr_eq(&self.items, &other.items)
+    }
+}
+
+impl Chat {
+    fn new(items: impl IntoIterator<Item = String>) -> Self {
+        Self {
+            items: Rc::new(items.into_iter().collect()),
+            out: Rc::default(),
+            renders: Rc::default(),
+            copied: Rc::default(),
+        }
+    }
+
+    fn numbered(count: usize) -> Self {
+        Self::new((0..count).map(|n| format!("item {n}")))
+    }
+
+    fn open(&self, columns: u16, rows: u16, mode: Mode) -> (Terminal, Handles) {
+        let terminal = Terminal::new(columns, rows, mode, component(chat, self.clone()));
+        let handles = self.out.borrow().clone().unwrap();
+        (terminal, handles)
+    }
+}
+
+thread_local! {
+    static MOUNTED: Cell<usize> = const { Cell::new(0) };
+}
+
+struct Mounted;
+
+impl Mounted {
+    fn new() -> Self {
+        MOUNTED.set(MOUNTED.get() + 1);
+        Self
+    }
+}
+
+impl Drop for Mounted {
+    fn drop(&mut self) {
+        MOUNTED.set(MOUNTED.get() - 1);
+    }
+}
+
+fn message(cx: &mut Scope, text: &String) -> Element {
+    cx.use_effect((), Mounted::new);
+    text.clone().into()
+}
+
+fn chat(cx: &mut Scope, props: &Chat) -> Element {
+    props.renders.set(props.renders.get() + 1);
+    let items = props.items.clone();
+    let feed = cx.use_feed(|| items.iter().cloned().collect::<Vec<_>>());
+    let list = cx.use_list();
+    let screen = cx.use_screen();
+    *props.out.borrow_mut() = Some(Handles { feed, list, screen });
+    let copied = props.copied.clone();
+    View::column()
+        .child(
+            List::new(feed, |text: &String| component(message, text.clone()))
+                .handle(list)
+                .on_select(move |text| copied.borrow_mut().push(text.to_owned())),
+        )
+        .child(View::row().rigid().child("prompt"))
+        .grow()
+        .into()
+}
+
+#[test]
+fn keys_change_state_and_the_screen_follows() {
+    fn counter(cx: &mut Scope, (): &()) -> Element {
+        let count: State<i32> = cx.use_state(|| 0);
+        View::column()
+            .border(BorderStyle::Round, Style::new())
+            .width(12)
+            .focus(true)
+            .on_key(move |key| {
+                if key.is("up") {
+                    count.update(|n| *n += 1);
+                    return Handled::Yes;
+                }
+                Handled::No
+            })
+            .child(format!("count {}", count.get()))
+            .into()
+    }
+    let mut terminal = Terminal::new(20, 5, Mode::Inline, component(counter, ()));
+    assert_eq!(terminal.row(1), "│count 0   │");
+    let output = terminal.input("\x1b[A");
+    assert_eq!(
+        terminal.rows()[..3],
+        ["╭──────────╮", "│count 1   │", "╰──────────╯"]
+    );
+    assert!(output.len() < 80, "only the digit changes: {output:?}");
+}
+
+#[test]
+fn a_long_feed_opens_at_its_end_and_mounts_only_what_shows() {
+    let chat = Chat::numbered(100_000);
+    let (mut terminal, handles) = chat.open(40, 20, Mode::Fullscreen);
+    assert_eq!(terminal.row(18), "item 99999");
+    assert_eq!(terminal.row(19), "prompt");
+    assert!(MOUNTED.get() < 60);
+
+    terminal.act(|| handles.list.scroll_pages(-1.0));
+    assert_eq!(terminal.row(18), "item 99982");
+    terminal.act(|| handles.list.to_start());
+    assert_eq!(terminal.row(0), "item 0");
+    assert!(MOUNTED.get() < 60);
+    assert!(!handles.list.info().at_end);
+    terminal.act(|| handles.list.to_end());
+    assert_eq!(terminal.row(18), "item 99999");
+    assert_eq!(chat.renders.get(), 1);
+}
+
+#[test]
+fn text_streams_in_at_the_end_and_holds_still_when_read_above_it() {
+    let chat = Chat::numbered(50);
+    let (mut terminal, handles) = chat.open(20, 10, Mode::Fullscreen);
+    let feed = handles.feed;
+    let mut id = None;
+    terminal.act(|| id = Some(feed.push("answer".into())));
+    let id = id.unwrap();
+    assert_eq!(terminal.row(8), "answer");
+    for word in ["one", "two", "three", "four"] {
+        terminal.act(|| {
+            feed.update(id, |text| text.push_str(&format!(" {word}")));
+        });
+    }
+    assert_eq!(terminal.rows()[7..9], ["answer one two three", "four"]);
+
+    terminal.mouse(64, 0, 0, true);
+    let held = terminal.rows();
+    terminal.act(|| {
+        feed.update(id, |text| text.push_str("\nmore\nand more"));
+        feed.push("next".into());
+        feed.push_front("older".into());
+    });
+    assert_eq!(terminal.rows()[..6], held[..6]);
+    // Down to the end again, where it follows once more.
+    for _ in 0..4 {
+        terminal.mouse(65, 0, 0, true);
+    }
+    assert_eq!(terminal.row(8), "next");
+    terminal.act(|| {
+        feed.push("last".into());
+    });
+    assert_eq!(terminal.row(8), "last");
+    assert_eq!(chat.renders.get(), 1, "the app itself never renders again");
+}
+
+#[test]
+fn a_selection_spans_screens_and_copies_the_source() {
+    let long = "The quick brown fox jumps over the lazy dog and runs away";
+    let chat = Chat::new((0..40).map(|n| format!("{n}: {long}")));
+    let (mut terminal, handles) = chat.open(20, 10, Mode::Fullscreen);
+    terminal.act(|| handles.list.to_start());
+    let (x, y) = terminal.find("quick").unwrap();
+    terminal.mouse(0, x, y, true);
+    // Hold at the bottom edge until the window has moved a few screens.
+    terminal.mouse(32, 3, 8, true);
+    terminal.harness.advance(Duration::from_secs(1));
+    terminal.sync();
+    let (x, y) = terminal.find("fox").unwrap();
+    terminal.mouse(32, x + 2, y, true);
+    terminal.mouse(0, x + 2, y, false);
+
+    let copied = chat.copied.borrow().last().unwrap().clone();
+    let lines: Vec<_> = copied.split('\n').collect();
+    assert!(lines.len() > 4, "{lines:?}");
+    assert_eq!(lines[0], &long[4..]);
+    assert_eq!(lines[1], format!("1: {long}"));
+    let last = lines.len() - 1;
+    assert_eq!(lines[last], format!("{last}: The quick brown fox"));
+
+    let before = handles.list.info();
+    assert!(before.selection);
+    let output = terminal.act(|| handles.list.copy_selection());
+    assert!(output.contains("\x1b]52;c;"));
+    // It stays on the same words at another width.
+    terminal.resize(50, 10);
+    terminal.act(|| handles.list.copy_selection());
+    terminal.act(|| handles.list.clear_selection());
+    assert!(!handles.list.info().selection);
+}
+
+#[test]
+fn double_and_triple_clicks_take_words_and_lines() {
+    let chat = Chat::new(["let foo_bar = 你好世界 + 1;\nnext line".to_owned()]);
+    let (mut terminal, _) = chat.open(16, 10, Mode::Fullscreen);
+    let (x, y) = terminal.find("foo").unwrap();
+    for _ in 0..3 {
+        terminal.mouse(0, x + 1, y, true);
+        terminal.mouse(0, x + 1, y, false);
+    }
+    assert_eq!(
+        *chat.copied.borrow(),
+        ["foo_bar", "let foo_bar = 你好世界 + 1;"]
+    );
+}
+
+#[test]
+fn search_goes_up_from_the_window_and_wraps() {
+    let mut items: Vec<_> = (0..5000).map(|n| format!("item {n}")).collect();
+    items[10] = "first\nsecond\nthe Needle here".into();
+    items[4000] = "a needle and a needle".into();
+    let chat = Chat::new(items);
+    let (mut terminal, handles) = chat.open(40, 21, Mode::Fullscreen);
+    let current = |handles: &Handles| {
+        let search = handles.list.info().search.unwrap();
+        assert!(search.done);
+        (search.current.unwrap(), search.total)
+    };
+    terminal.act(|| handles.list.search("needle"));
+    assert_eq!(current(&handles), (3, 3));
+    assert_eq!(terminal.find("a needle and"), Some((0, 10)));
+    terminal.act(|| handles.list.previous_match());
+    assert_eq!(current(&handles), (2, 3));
+    terminal.act(|| handles.list.previous_match());
+    assert_eq!(current(&handles), (1, 3));
+    assert_eq!(terminal.find("the Needle"), Some((0, 10)));
+    terminal.act(|| handles.list.previous_match());
+    assert_eq!(current(&handles), (3, 3));
+    terminal.act(|| handles.list.next_match());
+    assert_eq!(current(&handles), (1, 3));
+
+    // What streams in while searching is found too.
+    let mut id = None;
+    terminal.act(|| id = Some(handles.feed.push("new".into())));
+    terminal.act(|| {
+        handles
+            .feed
+            .update(id.unwrap(), |text| text.push_str(" needle"));
+    });
+    assert_eq!(current(&handles), (1, 4));
+    terminal.act(|| handles.list.search("Needle"));
+    assert_eq!(current(&handles), (1, 1));
+    terminal.act(|| handles.list.search(""));
+    assert_eq!(handles.list.info().search, None);
+}
+
+#[test]
+fn matches_are_highlighted_across_a_wrap() {
+    let chat = Chat::new(["some words that wrap".to_owned()]);
+    let (mut terminal, handles) = chat.open(12, 6, Mode::Fullscreen);
+    terminal.act(|| handles.list.search("words that"));
+    let marked = |y, x| {
+        let cell = terminal.parser.screen().cell(y, x).unwrap();
+        cell.bgcolor() != vt100::Color::Default
+    };
+    assert_eq!(terminal.rows()[..2], ["some words", "that wrap"]);
+    assert!(!marked(0, 4) && marked(0, 5) && marked(0, 9) && !marked(0, 10));
+    assert!(marked(1, 0) && marked(1, 3) && !marked(1, 4));
+}
+
+#[test]
+fn final_items_enter_the_history_once_across_mode_switches() {
+    let chat = Chat::numbered(3);
+    let (mut terminal, handles) = chat.open(20, 6, Mode::Inline);
+    let feed = handles.feed;
+    assert_eq!(
+        terminal.transcript(),
+        ["item 0", "item 1", "item 2", "prompt"]
+    );
+
+    let mut id = None;
+    terminal.act(|| id = Some(feed.push("live".into())));
+    let id: ItemId = id.unwrap();
+    let mut expected: Vec<String> = ["item 0", "item 1", "item 2"].map(String::from).into();
+    // Taller than the screen: only its end shows until it is final.
+    terminal.act(|| {
+        feed.update(id, |text| {
+            text.push_str(&(0..12).map(|n| format!("\nrow {n}")).collect::<String>());
+        });
+    });
+    assert_eq!(terminal.row(4), "row 11");
+    terminal.act(|| handles.screen.set_mode(Mode::Fullscreen));
+    assert_eq!(terminal.row(4), "row 11");
+    terminal.act(|| {
+        feed.seal(id);
+        feed.push_sealed("while away".into());
+    });
+    terminal.act(|| handles.list.scroll(-5));
+    terminal.act(|| handles.screen.set_mode(Mode::Inline));
+    expected.push("live".into());
+    expected.extend((0..12).map(|n| format!("row {n}")));
+    expected.push("while away".into());
+    expected.push("prompt".into());
+    assert_eq!(terminal.transcript(), expected);
+
+    let output = terminal.harness.finish();
+    terminal.parser.process(output.as_bytes());
+    assert!(!terminal.parser.screen().alternate_screen());
+    assert!(!terminal.parser.screen().hide_cursor());
+}
+
+#[test]
+fn only_the_end_of_a_long_feed_is_written_at_the_start() {
+    let chat = Chat::numbered(100_000);
+    let (mut terminal, handles) = chat.open(20, 6, Mode::Inline);
+    let transcript = terminal.transcript();
+    assert_eq!(transcript.len(), 1001);
+    assert_eq!(transcript[0], "item 99000");
+    assert_eq!(handles.list.info().omitted, 99_000);
+}
+
+#[test]
+fn an_app_started_inline_leaves_its_whole_frame_when_it_ends_fullscreen() {
+    let chat = Chat::numbered(2);
+    let (mut terminal, handles) = chat.open(20, 5, Mode::Inline);
+    terminal.act(|| handles.screen.set_mode(Mode::Fullscreen));
+    terminal.act(|| {
+        let rows: Vec<_> = (0..8).map(|n| format!("row {n}")).collect();
+        handles.feed.push(rows.join("\n"));
+    });
+    let Terminal {
+        harness,
+        mut parser,
+        size,
+    } = terminal;
+    parser.process(harness.finish().as_bytes());
+    let mut terminal = Terminal {
+        harness: Harness::new(1, 1, Options::default(), ()),
+        parser,
+        size,
+    };
+    let mut expected: Vec<_> = (0..2).map(|n| format!("item {n}")).collect();
+    expected.extend((0..8).map(|n| format!("row {n}")));
+    expected.push("prompt".into());
+    assert_eq!(terminal.transcript(), expected);
+}
+
+#[test]
+fn the_text_on_the_first_row_stays_there_when_the_width_changes() {
+    let words: Vec<_> = (0..300).map(|n| format!("w{n}")).collect();
+    let chat = Chat::new([words.join(" "), "tail".to_owned()]);
+    let (mut terminal, handles) = chat.open(40, 10, Mode::Fullscreen);
+    terminal.act(|| handles.list.scroll(-12));
+    let first = terminal.row(0).split(' ').next().unwrap().to_owned();
+    for columns in [30, 61, 25] {
+        terminal.resize(columns, 10);
+        assert!(
+            terminal.row(0).split(' ').any(|word| word == first),
+            "{first} at {columns}: {}",
+            terminal.row(0)
+        );
+    }
+}
+
+#[test]
+fn overlays_cover_the_list_and_clicks_reach_them() {
+    fn app(cx: &mut Scope, (): &()) -> Element {
+        let feed = cx.use_feed(|| (0..20).map(|n| format!("row {n} {}", "x".repeat(20))));
+        let clicked = cx.use_state(|| false);
+        View::column()
+            .grow()
+            .child(List::new(feed, |text: &String| Text::new(text.clone())))
+            .child(
+                View::row()
+                    .absolute(Inset {
+                        top: Some(1),
+                        right: Some(2),
+                        ..Inset::default()
+                    })
+                    .bg(Color::Blue)
+                    .on_click(move || clicked.set(true))
+                    .child(if clicked.get() { "clicked" } else { "click me" }),
+            )
+            .into()
+    }
+    let mut terminal = Terminal::new(30, 5, Mode::Fullscreen, component(app, ()));
+    assert_eq!(
+        terminal.row(1),
+        format!("row 16 {}click me", "x".repeat(13))
+    );
+    let (x, y) = terminal.find("click me").unwrap();
+    terminal.mouse(0, x, y, true);
+    terminal.mouse(0, x, y, false);
+    assert_eq!(terminal.row(1), format!("row 16 {}clicked", "x".repeat(14)));
+}
+
+/// Whatever happens in between, updating the screen in small steps must end
+/// up where drawing it at once would.
+#[test]
+fn small_updates_add_up_to_the_whole_screen() {
+    let mut seed = 0x9e37_79b9_7f4a_7c15_u64;
+    let mut random = move |below: usize| {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        (seed % below as u64) as usize
+    };
+    let words = [
+        "alpha",
+        "你好世界",
+        "🦀",
+        "e\u{301}",
+        "\t",
+        "long-word-without-spaces",
+        "\n",
+    ];
+    let chat = Chat::numbered(200);
+    let (mut terminal, handles) = chat.open(30, 12, Mode::Fullscreen);
+    let feed = handles.feed;
+    let mut id = feed.push(String::new());
+    for step in 0..600 {
+        let word = words[random(words.len())];
+        match random(12) {
+            0..5 => {
+                terminal.act(|| {
+                    feed.update(id, |text| text.push_str(&format!("{word} ")));
+                });
+            }
+            5 => {
+                id = feed.push(word.to_owned());
+                terminal.act(|| ());
+            }
+            6 => {
+                terminal.act(|| handles.list.scroll(random(30) as i32 - 15));
+            }
+            7 => {
+                terminal.act(|| handles.list.to_end());
+            }
+            8 => {
+                terminal.mouse(0, random(30) as u16, random(12) as u16, true);
+            }
+            9 => {
+                terminal.mouse(32, random(30) as u16, random(11) as u16, true);
+            }
+            10 => {
+                terminal.act(|| handles.list.search(["a", "你", "", "item 1"][random(4)]));
+            }
+            _ => terminal.resize(20 + random(30) as u16, 8 + random(8) as u16),
+        }
+        let expected: Vec<_> = terminal.harness.rows();
+        let shown = terminal.rows();
+        for (y, (expected, shown)) in expected.iter().zip(&shown).enumerate() {
+            assert_eq!(
+                expected.trim_end(),
+                shown.trim_end(),
+                "step {step}, row {y}"
+            );
+        }
+    }
+}

@@ -1,0 +1,198 @@
+//! Draws the visible part of the tree into cells.
+
+use super::cell::{Buffer, Pool, Rect};
+use super::element::Look;
+use super::list::Mark;
+use super::style::Style;
+use super::text::clusters;
+use super::tree::{Kind, NodeId, Tree};
+
+/// A region that takes mouse events, in paint order.
+pub(super) struct Target {
+    pub(super) rect: Rect,
+    pub(super) node: NodeId,
+}
+
+pub(super) struct Painter<'a> {
+    pub(super) tree: &'a mut Tree,
+    pub(super) pool: &'a mut Pool,
+    pub(super) buffer: &'a mut Buffer,
+    pub(super) targets: Vec<Target>,
+    pub(super) cursor: Option<(usize, usize)>,
+}
+
+impl<'a> Painter<'a> {
+    pub(super) fn new(tree: &'a mut Tree, pool: &'a mut Pool, buffer: &'a mut Buffer) -> Self {
+        Self {
+            tree,
+            pool,
+            buffer,
+            targets: Vec::new(),
+            cursor: None,
+        }
+    }
+
+    /// Draws a root with its top left corner at `origin`.
+    pub(super) fn root(&mut self, root: NodeId, origin: (i32, i32), clip: Rect, marks: &[Mark]) {
+        let clip = clip.intersect(self.buffer.bounds());
+        self.children(root, origin, clip, marks);
+    }
+
+    fn children(&mut self, id: NodeId, origin: (i32, i32), clip: Rect, marks: &[Mark]) {
+        for index in 0..self.tree.node(id).children.len() {
+            let child = self.tree.node(id).children[index];
+            self.node(child, origin, clip, marks);
+        }
+    }
+
+    fn node(&mut self, id: NodeId, (x, y): (i32, i32), clip: Rect, marks: &[Mark]) {
+        if matches!(
+            self.tree.node(id).kind,
+            Kind::Empty | Kind::Fragment | Kind::Component(_)
+        ) {
+            return self.children(id, (x, y), clip, marks);
+        }
+        let local = self.tree.rect(id);
+        let rect = Rect::sized(x + local.x0, y + local.y0, local.width(), local.height());
+        let seen = rect.intersect(clip);
+        match &self.tree.node(id).kind {
+            Kind::View(look) => {
+                let look = look.clone();
+                if !seen.is_empty() {
+                    self.view(id, &look, rect, seen);
+                }
+                let clip = if look.clip { seen } else { clip };
+                if !clip.is_empty() {
+                    self.children(id, (rect.x0, rect.y0), clip, marks);
+                }
+            }
+            Kind::Text(_) if !seen.is_empty() => self.text(id, rect, seen, marks),
+            Kind::List(_) if !seen.is_empty() => {
+                self.targets.push(Target {
+                    rect: seen,
+                    node: id,
+                });
+                let mut list = self.tree.take_list(id);
+                list.paint(self, rect, seen);
+                self.tree.put_list(id, list);
+            }
+            _ => {}
+        }
+    }
+
+    fn view(&mut self, id: NodeId, look: &Look, rect: Rect, seen: Rect) {
+        if look.bg.is_some() || look.border.is_some() || look.on_click.is_some() {
+            self.targets.push(Target {
+                rect: seen,
+                node: id,
+            });
+        }
+        if let Some(bg) = look.bg {
+            // Text below an overlay must not show through it.
+            self.buffer.clear(seen);
+            self.buffer.fill(seen, bg);
+        }
+        let Some((border, style)) = &look.border else {
+            return;
+        };
+        if look.bg.is_none() {
+            self.buffer.clear(seen);
+        }
+        let chars = border.chars();
+        let (right, bottom) = (rect.x1 - 1, rect.y1 - 1);
+        for x in rect.x0..rect.x1 {
+            let (top, low) = match x {
+                x if x == rect.x0 => (chars.top_left, chars.bottom_left),
+                x if x == right => (chars.top_right, chars.bottom_right),
+                _ => (chars.top, chars.bottom),
+            };
+            self.glyph((x, rect.y0), top, style, seen);
+            self.glyph((x, bottom), low, style, seen);
+        }
+        for y in rect.y0 + 1..bottom {
+            self.glyph((rect.x0, y), chars.left, style, seen);
+            self.glyph((right, y), chars.right, style, seen);
+        }
+    }
+
+    /// Draws one narrow character.
+    pub(super) fn glyph(&mut self, (x, y): (i32, i32), c: char, style: &Style, clip: Rect) {
+        if clip.contains(x, y) {
+            let brush = self.pool.brush(style);
+            let text = c.encode_utf8(&mut [0; 4]).to_owned();
+            self.buffer.put((x, y), 1, &text, brush, self.pool);
+        }
+    }
+
+    fn text(&mut self, id: NodeId, rect: Rect, clip: Rect, marks: &[Mark]) {
+        let node = self.tree.text_mut(id);
+        let lines = node.shape.at(&node.text, rect.width() as usize);
+        let content = node.text.content();
+        let first = (clip.y0 - rect.y0) as usize;
+        let last = ((clip.y1 - rect.y0) as usize).min(lines.rows.len());
+        for (offset, line) in lines.rows[first.min(last)..last].iter().enumerate() {
+            let y = clip.y0 + offset as i32;
+            let mut column = 0;
+            let mut brush = self.pool.brush(&Style::new());
+            for (range, style) in node.text.styles(line.range()) {
+                brush = self.pool.brush(&style);
+                for cluster in clusters(content, range) {
+                    let width = cluster.width_at(column);
+                    let x = rect.x0 + column as i32;
+                    column += width;
+                    if width == 0 || x < clip.x0 {
+                        continue;
+                    }
+                    if x + width as i32 > clip.x1 {
+                        break;
+                    }
+                    if cluster.text == "\t" {
+                        for x in x..x + width as i32 {
+                            self.buffer.put((x, y), 1, " ", brush, self.pool);
+                        }
+                    } else {
+                        self.buffer
+                            .put((x, y), width, cluster.text, brush, self.pool);
+                    }
+                }
+            }
+            let end = rect.x0 + column as i32;
+            if line.cut && clip.contains(end, y) {
+                self.buffer.put((end, y), 1, "…", brush, self.pool);
+            }
+        }
+        for mark in marks.iter().filter(|mark| Some(mark.text) == node.ordinal) {
+            let row = lines.row_of(mark.range.start).max(first);
+            for (offset, line) in lines.rows[row.min(last)..last].iter().enumerate() {
+                let range = line.range();
+                if range.start >= mark.range.end {
+                    break;
+                }
+                let row = row + offset;
+                let column = |offset: usize| {
+                    let offset = offset.clamp(range.start, range.end);
+                    rect.x0 + lines.column_on(content, row, offset) as i32
+                };
+                let area = Rect {
+                    x0: column(mark.range.start),
+                    y0: rect.y0 + row as i32,
+                    x1: column(mark.range.end),
+                    y1: rect.y0 + row as i32 + 1,
+                };
+                self.buffer
+                    .restyle(area.intersect(clip), self.pool.brush(&mark.style));
+            }
+        }
+        if let Some(offset) = node.text.cursor_offset() {
+            let offset = super::text::floor_offset(content, offset);
+            let row = lines.row_of(offset);
+            let x = rect.x0 + lines.column_on(content, row, offset) as i32;
+            let y = rect.y0 + row as i32;
+            // Past the last column, the cursor waits on it.
+            let x = x.min(clip.x1 - 1);
+            if clip.contains(x, y) {
+                self.cursor = Some((x as usize, y as usize));
+            }
+        }
+    }
+}
