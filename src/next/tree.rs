@@ -101,7 +101,7 @@ fn text_style(text: &Text) -> taffy::Style {
 
 /// The style of a list: a flexible window in fullscreen, as tall as its live
 /// items inline.
-fn list_style(mode: Mode, lead: usize, gap: u16) -> taffy::Style {
+fn list_style(mode: Mode, gap: u16) -> taffy::Style {
     let mut style = taffy::Style {
         flex_direction: FlexDirection::Column,
         ..Default::default()
@@ -115,10 +115,7 @@ fn list_style(mode: Mode, lead: usize, gap: u16) -> taffy::Style {
                 height: LengthPercentageAuto::ZERO,
             };
         }
-        Mode::Inline => {
-            style.padding.top = taffy::LengthPercentage::length(lead as f32);
-            style.gap.height = taffy::LengthPercentage::length(f32::from(gap));
-        }
+        Mode::Inline => style.gap.height = taffy::LengthPercentage::length(f32::from(gap)),
     }
     style
 }
@@ -213,11 +210,14 @@ impl Tree {
         self.node_mut(id).layout = Some(layout);
     }
 
-    fn set_style(&mut self, id: NodeId, style: taffy::Style) {
+    /// Returns whether the style is another one than before.
+    fn set_style(&mut self, id: NodeId, style: taffy::Style) -> bool {
         let layout = self.node(id).layout.expect("a host has a layout node");
-        if self.taffy.style(layout).ok() != Some(&style) {
+        let changed = self.taffy.style(layout).ok() != Some(&style);
+        if changed {
             self.taffy.set_style(layout, style).expect("known node");
         }
+        changed
     }
 
     /// A column that holds one element and is laid out on its own.
@@ -283,7 +283,7 @@ impl Tree {
                 self.new_layout(id, style);
             }
             Content::List(list) => {
-                let style = list_style(self.mode, 0, list.gap);
+                let style = list_style(self.mode, list.gap);
                 self.node_mut(id).kind = Kind::List(Some(Box::new(ListNode::new(list))));
                 self.new_layout(id, style);
                 self.lists.push(id);
@@ -669,16 +669,24 @@ impl Tree {
         self.set_style(self.root, root_style(mode));
         for id in self.lists.clone() {
             let list = self.take_list(id);
-            self.set_style(id, list_style(mode, 0, list.gap()));
+            self.set_style(id, list_style(mode, list.gap()));
             self.put_list(id, list);
             self.set_items(id, &[]);
         }
     }
 
-    /// Inline, puts items into the list's own layout, below `lead` rows.
-    pub(super) fn set_live_items(&mut self, list: NodeId, items: &[NodeId], lead: usize, gap: u16) {
-        self.set_style(list, list_style(Mode::Inline, lead, gap));
+    /// Inline, puts items into the list's own layout.
+    pub(super) fn set_live_items(&mut self, list: NodeId, items: &[NodeId], gap: u16) {
+        self.set_style(list, list_style(Mode::Inline, gap));
         self.set_items(list, items);
+    }
+
+    /// Leaves rows free above a live item, or takes as many off its top.
+    /// Returns whether that changed the layout.
+    pub(super) fn set_lead(&mut self, item: NodeId, rows: i32) -> bool {
+        let mut style = root_style(Mode::Inline);
+        style.margin.top = LengthPercentageAuto::length(rows as f32);
+        self.set_style(item, style)
     }
 
     fn set_items(&mut self, list: NodeId, items: &[NodeId]) {

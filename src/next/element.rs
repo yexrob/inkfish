@@ -206,6 +206,7 @@ pub(super) struct Look {
     pub(super) bg: Option<Color>,
     pub(super) clip: bool,
     pub(super) focus: bool,
+    pub(super) sealed: Option<usize>,
     pub(super) on_key: Option<KeyHandler>,
     pub(super) on_paste: Option<PasteHandler>,
     pub(super) on_click: Option<ClickHandler>,
@@ -368,6 +369,18 @@ impl View {
             width: LengthPercentageAuto::ZERO,
             height: LengthPercentageAuto::ZERO,
         };
+        self
+    }
+
+    /// Declares the first `children` of a column final, in a list item that is
+    /// still being written.
+    ///
+    /// Inline, the rows down to there move into the terminal's own history, so
+    /// a long answer can be read while it grows. They go whole, as they look
+    /// then: whatever stands above or beside those children stays as it was,
+    /// even if it changes later. [`super::Feed::seal`] adds the rest.
+    pub fn sealed(mut self, children: usize) -> Self {
+        self.look.sealed = Some(children);
         self
     }
 

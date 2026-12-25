@@ -550,6 +550,11 @@ impl App {
         self.settle(|app| {
             app.each_list(|list, tree, id| list.show_live(tree, id));
             height = app.tree.layout(app.tree.root, columns, None) as usize;
+            let mut moved = false;
+            app.each_list(|list, tree, _| moved |= list.hide_sealed(tree));
+            if moved {
+                height = app.tree.layout(app.tree.root, columns, None) as usize;
+            }
         });
         let mut history = Vec::new();
         let mut pool = std::mem::take(&mut self.pool);

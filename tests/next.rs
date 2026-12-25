@@ -736,6 +736,186 @@ fn final_items_enter_the_history_once_across_mode_switches() {
     assert!(!terminal.parser.screen().hide_cursor());
 }
 
+/// An answer that grows block by block.
+#[derive(Default)]
+struct Answer {
+    blocks: Vec<String>,
+    /// How many of them are final.
+    sealed: usize,
+}
+
+type Answers = Rc<RefCell<Option<(Feed<Answer>, Screen)>>>;
+
+#[derive(Clone)]
+struct AnswersOut(Answers);
+
+impl PartialEq for AnswersOut {
+    fn eq(&self, other: &Self) -> bool {
+        Rc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+fn answers(cx: &mut Scope, out: &AnswersOut) -> Element {
+    let feed = cx.use_feed(Vec::new);
+    *out.0.borrow_mut() = Some((feed, cx.use_screen()));
+    let answer = |answer: &Answer| {
+        let blocks = View::column()
+            .gap(1)
+            .children(answer.blocks.iter().map(String::as_str))
+            .sealed(answer.sealed);
+        View::row().child(Text::new("* ").rigid()).child(blocks)
+    };
+    View::column()
+        .grow()
+        .child(List::new(feed, answer).gap(1))
+        .child("prompt")
+        .into()
+}
+
+fn open_answers(columns: u16, rows: u16) -> (Terminal, Feed<Answer>, Screen) {
+    let out = AnswersOut(Rc::default());
+    let root = component(answers, out.clone());
+    let terminal = Terminal::new(columns, rows, Mode::Inline, root);
+    let (feed, screen) = out.0.borrow().expect("rendered");
+    (terminal, feed, screen)
+}
+
+#[test]
+fn the_final_part_of_an_answer_enters_the_history_while_the_rest_is_written() {
+    let (mut terminal, feed, screen) = open_answers(20, 6);
+    let mut id = None;
+    terminal.act(|| {
+        feed.push_sealed(Answer {
+            blocks: vec!["before".into()],
+            sealed: 0,
+        });
+        id = Some(feed.push(Answer::default()));
+    });
+    let id: ItemId = id.unwrap();
+    let mut expected: Vec<String> = vec!["* before".into()];
+    for n in 0..6 {
+        terminal.act(|| {
+            feed.update(id, |answer| {
+                answer.sealed = answer.blocks.len();
+                answer.blocks.push(format!("block {n}\nof six"));
+            });
+        });
+        let mark = if n == 0 { '*' } else { ' ' };
+        expected.extend([
+            String::new(),
+            format!("{mark} block {n}"),
+            "  of six".to_owned(),
+        ]);
+        let shown = [&expected[..], &["prompt".into()]].concat();
+        assert_eq!(terminal.transcript(), shown);
+    }
+    // Only the block that is being written is still drawn.
+    let output = terminal.act(|| {
+        feed.update(id, |answer| answer.blocks[5].push('!'));
+    });
+    assert!(!output.contains("block"), "{output:?}");
+    expected.last_mut().unwrap().push('!');
+
+    // Fullscreen, it is one item. The way back goes on where it was.
+    terminal.act(|| screen.set_mode(Mode::Fullscreen));
+    assert_eq!(terminal.row(0), "  block 4");
+    terminal.act(|| {
+        feed.update(id, |answer| {
+            answer.blocks.push("last".into());
+            answer.sealed = 6;
+        });
+    });
+    terminal.act(|| screen.set_mode(Mode::Inline));
+    expected.extend(["", "  last"].map(String::from));
+    let shown = [&expected[..], &["prompt".into()]].concat();
+    assert_eq!(terminal.transcript(), shown);
+
+    terminal.act(|| {
+        feed.seal(id);
+        feed.push(Answer {
+            blocks: vec!["after".into()],
+            sealed: 0,
+        });
+    });
+    expected.extend(["", "* after", "prompt"].map(String::from));
+    assert_eq!(terminal.transcript(), expected);
+}
+
+#[test]
+fn an_answer_goes_on_in_the_right_place_at_another_width() {
+    let (mut terminal, feed, _) = open_answers(40, 8);
+    let block = |n| format!("block {n} is long enough to wrap when narrow");
+    let mut id = None;
+    terminal.act(|| {
+        id = Some(feed.push(Answer {
+            blocks: (0..3).map(block).collect(),
+            sealed: 2,
+        }));
+    });
+    let id = id.unwrap();
+    terminal.resize(24, 8);
+    terminal.act(|| {
+        feed.update(id, |answer| {
+            answer.blocks.push(block(3));
+            answer.sealed = 3;
+        });
+    });
+    terminal.act(|| feed.seal(id));
+    let text = terminal.transcript().concat();
+    for n in 0..4 {
+        let count = text.matches(&format!("block {n}")).count();
+        assert_eq!(count, 1, "block {n} in {text:?}");
+    }
+}
+
+#[test]
+fn text_enters_the_history_by_whole_lines() {
+    type Output = Rc<RefCell<Option<Feed<String>>>>;
+
+    #[derive(Clone)]
+    struct Out(Output);
+    impl PartialEq for Out {
+        fn eq(&self, other: &Self) -> bool {
+            Rc::ptr_eq(&self.0, &other.0)
+        }
+    }
+    fn root(cx: &mut Scope, out: &Out) -> Element {
+        let feed = cx.use_feed(Vec::new);
+        *out.0.borrow_mut() = Some(feed);
+        let output = |output: &String| {
+            let text = Text::new(output.as_str()).sealed(output.len());
+            View::column()
+                .bar('|', Style::new())
+                .child("$ make")
+                .child(text)
+        };
+        View::column()
+            .child(List::new(feed, output))
+            .child("prompt")
+            .into()
+    }
+
+    let out = Out(Rc::default());
+    let mut terminal = Terminal::new(12, 5, Mode::Inline, component(root, out.clone()));
+    let feed = out.0.borrow().expect("rendered");
+    let mut id = None;
+    terminal.act(|| id = Some(feed.push("one\ntwo thr".into())));
+    let id = id.unwrap();
+    // The last line may still wrap in another place.
+    terminal.act(|| {
+        feed.update(id, |output| output.push_str("ee four\nfive"));
+    });
+    let mut expected = ["|$ make", "|one", "|two three", "|four", "|five", "prompt"].to_vec();
+    assert_eq!(terminal.transcript(), expected);
+    let output = terminal.act(|| {
+        feed.update(id, |output| output.push_str("\nsix"));
+    });
+    assert!(!output.contains("four"), "{output:?}");
+    terminal.act(|| feed.seal(id));
+    expected.insert(5, "|six");
+    assert_eq!(terminal.transcript(), expected);
+}
+
 #[test]
 fn only_the_end_of_a_long_feed_is_written_at_the_start() {
     let chat = Chat::numbered(100_000);

@@ -9,6 +9,7 @@ mod hooks;
 mod list;
 mod paint;
 mod screen;
+mod seal;
 mod search;
 mod select;
 mod state;

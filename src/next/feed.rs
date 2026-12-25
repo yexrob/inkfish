@@ -147,7 +147,7 @@ impl<T: 'static> Feed<T> {
 
     /// Declares an item final. Inline, the final items at the start of the
     /// feed move into the terminal's own history, where later changes to them
-    /// no longer show.
+    /// no longer show. [`super::View::sealed`] does so for part of an item.
     pub fn seal(self, id: ItemId) {
         self.change(|mut items| {
             if let Some(item) = items.find(id) {

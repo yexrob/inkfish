@@ -12,6 +12,7 @@ use super::element::Element;
 use super::feed::{Feed, FeedSource, Source};
 use super::paint::Painter;
 use super::screen::Mode;
+use super::seal::Place;
 use super::search::{Hit, Search, SearchInfo, Toward};
 use super::select::{CopyTo, Copying, Point, Selection, Unit};
 use super::state::Handle;
@@ -343,6 +344,9 @@ pub(super) struct ListNode {
     inline: bool,
     /// The last item written to the terminal's history.
     written: Option<i64>,
+    /// The item after it, when it is not final yet but its beginning is in
+    /// the history too: down to this place.
+    begun: Option<(i64, Place)>,
     held: Option<Held>,
     selection: Option<Selection>,
     copying: Option<Copying>,
@@ -368,6 +372,7 @@ impl ListNode {
             rect: Rect::default(),
             inline: false,
             written: None,
+            begun: None,
             held: None,
             selection: None,
             copying: None,
@@ -692,6 +697,13 @@ impl ListNode {
         self.inline = true;
         self.held = None;
         self.serve();
+        if let Some((id, _)) = &self.begun
+            && self.spec.source.position(*id).is_err()
+        {
+            // Taken out; what is in the history stays there.
+            self.written = Some(*id);
+            self.begun = None;
+        }
         let live = self.first_live();
         self.live.clear();
         for index in live..self.spec.source.len() {
@@ -700,14 +712,44 @@ impl ListNode {
             item.width = None;
             self.live.push(item.root);
         }
-        let lead = if self.unwritten().start < live || self.written.is_some() {
-            usize::from(self.spec.gap)
-        } else {
-            0
-        };
-        let lead = if self.live.is_empty() { 0 } else { lead };
-        tree.set_live_items(me, &self.live, lead, self.spec.gap);
+        tree.set_live_items(me, &self.live, self.spec.gap);
         self.publish();
+    }
+
+    /// Once the live items are laid out, hides the rows of the first one that
+    /// belong in the history. Returns whether that asks for another layout.
+    pub(super) fn hide_sealed(&mut self, tree: &mut Tree) -> bool {
+        let Some(&first) = self.live.first() else {
+            return false;
+        };
+        let hidden = self.sealed_part(tree).map_or(0, |(_, rows)| rows);
+        let follows = self.written.is_some() || self.unwritten().start < self.first_live();
+        let lead = match hidden {
+            0 if follows => i32::from(self.spec.gap),
+            _ => -hidden,
+        };
+        tree.set_lead(first, lead)
+    }
+
+    /// How far the first live item is final, and how many rows that is. Never
+    /// less than what is in the history.
+    fn sealed_part(&self, tree: &mut Tree) -> Option<(Place, i32)> {
+        let root = *self.live.first()?;
+        let id = self.spec.source.meta(self.first_live()).id;
+        let begun = self.begun_part(tree, id, root);
+        let sealed = tree
+            .sealed_place(root)
+            .and_then(|place| Some((tree.rows_above(root, &place)?, place)))
+            .map(|(rows, place)| (place, rows));
+        let is_further = |(_, rows): &(Place, i32)| *rows > begun.as_ref().map_or(0, |part| part.1);
+        sealed.filter(is_further).or(begun)
+    }
+
+    /// The part of an item that is in the history already.
+    fn begun_part(&self, tree: &mut Tree, id: i64, root: NodeId) -> Option<(Place, i32)> {
+        let (begun, place) = self.begun.as_ref()?;
+        let rows = (*begun == id).then(|| tree.rows_above(root, place))??;
+        Some((place.clone(), rows))
     }
 
     /// Items not in the terminal's history yet.
@@ -727,8 +769,8 @@ impl ListNode {
             .unwrap_or(end)
     }
 
-    /// Draws the final items that are not in the terminal's history yet, at
-    /// most about `limit` rows of them the first time.
+    /// Draws what is final and not in the terminal's history yet, at most
+    /// about `limit` rows of final items the first time.
     pub(super) fn draw_final(
         &mut self,
         tree: &mut Tree,
@@ -747,16 +789,18 @@ impl ListNode {
             .sum();
         self.width = tree.rect(me).width() as usize;
         let gap = i32::from(self.spec.gap);
-        let mut lead = if self.written.is_some() { gap } else { 0 };
+        let mut follows = self.written.is_some();
         let mut drawn = Vec::with_capacity(end - start);
-        let mut draw = |tree: &mut Tree, root, height| {
-            let mut buffer = Buffer::new(columns, (height + lead) as usize);
-            let bounds = buffer.bounds();
-            Painter::new(tree, pool, &mut buffer).root(root, (x, lead), bounds, &[]);
+        let mut draw = |tree: &mut Tree, root, rows: Range<i32>| {
+            // The rest of an item goes right below its beginning.
+            let lead = if follows && rows.start == 0 { gap } else { 0 };
+            let mut buffer = Buffer::new(columns, (lead + rows.end - rows.start) as usize);
+            let (bounds, origin) = (buffer.bounds(), (x, lead - rows.start));
+            Painter::new(tree, pool, &mut buffer).root(root, origin, bounds, &[]);
             drawn.push(buffer);
-            lead = gap;
+            follows = true;
         };
-        if self.written.is_none() {
+        if self.written.is_none() && self.begun.is_none() {
             let (first, mut rows) = (start, 0_usize);
             start = end;
             while start > first && rows < limit {
@@ -768,7 +812,7 @@ impl ListNode {
             {
                 let root = tree.mount_item(me, render(start - first));
                 let height = tree.layout(root, self.width, None);
-                draw(tree, root, height);
+                draw(tree, root, 0..height);
                 tree.unmount(root);
             }
         }
@@ -776,8 +820,20 @@ impl ListNode {
             let id = self.spec.source.meta(index).id;
             let item = self.measure(tree, me, index);
             let (root, height) = (item.root, item.height);
-            draw(tree, root, height);
+            let begun = self.begun_part(tree, id, root).map_or(0, |part| part.1);
+            draw(tree, root, begun..height);
             self.written = Some(id);
+            self.begun = None;
+        }
+        if let Some(&root) = self.live.first()
+            && let Some((place, rows)) = self.sealed_part(tree)
+        {
+            let id = self.spec.source.meta(end).id;
+            let begun = self.begun_part(tree, id, root).map_or(0, |part| part.1);
+            if rows > begun {
+                draw(tree, root, begun..rows);
+                self.begun = Some((id, place));
+            }
         }
         let live = self.first_live();
         let source = self.spec.source.clone();

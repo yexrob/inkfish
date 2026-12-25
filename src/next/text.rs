@@ -71,6 +71,7 @@ pub struct Text {
     selectable: bool,
     rigid: bool,
     cursor: Option<usize>,
+    sealed: Option<usize>,
 }
 
 impl Text {
@@ -84,6 +85,7 @@ impl Text {
             selectable: true,
             rigid: false,
             cursor: None,
+            sealed: None,
         }
     }
 
@@ -133,6 +135,14 @@ impl Text {
         self
     }
 
+    /// Declares the first `bytes` bytes final, in a list item that is still
+    /// being written. See [`super::View::sealed`]; this counts by whole lines
+    /// of the text.
+    pub fn sealed(mut self, bytes: usize) -> Self {
+        self.sealed = Some(bytes);
+        self
+    }
+
     pub(super) fn content(&self) -> &str {
         &self.content
     }
@@ -147,6 +157,10 @@ impl Text {
 
     pub(super) fn cursor_offset(&self) -> Option<usize> {
         self.cursor
+    }
+
+    pub(super) fn sealed_bytes(&self) -> Option<usize> {
+        self.sealed
     }
 
     /// Whether both break into the same lines.
