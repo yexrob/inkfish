@@ -12,8 +12,21 @@ mod script;
 #[path = "common/pty.rs"]
 mod session;
 
-use ink_rs::next::{Mode, Options, component, run};
-use session::Session;
+use std::ffi::OsStr;
+use std::io::{self, Write};
+use std::process::{Command, Stdio};
+#[cfg(unix)]
+use std::sync::Arc;
+#[cfg(unix)]
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
+
+use ink_rs::next::{Element, Handled, KeyPress, Mode, Options, Scope, Text, View, component, run};
+#[cfg(unix)]
+use ink_rs::{Termination, set_termination};
+use session::{Session, contents_with_scrollback};
+#[cfg(unix)]
+use signal_hook::consts::SIGTERM;
 
 const FIXTURE: &str = "INK_RS_NEXT_FIXTURE";
 const ROWS: u16 = 20;
@@ -25,20 +38,89 @@ struct Case {
     name: &'static str,
     app: fn() -> Result,
     check: fn(&mut Terminal) -> Result,
+    /// Runs it as a job of an interactive shell, which brings it back to the
+    /// foreground when it stops.
+    in_shell: bool,
+}
+
+impl Case {
+    const fn new(
+        name: &'static str,
+        app: fn() -> Result,
+        check: fn(&mut Terminal) -> Result,
+    ) -> Self {
+        Self {
+            name,
+            app,
+            check,
+            in_shell: false,
+        }
+    }
+
+    #[cfg(unix)]
+    const fn under_shell(mut self) -> Self {
+        self.in_shell = true;
+        self
+    }
 }
 
 const CASES: &[Case] = &[
-    Case {
-        name: "a conversation moves between the screens and stays in the history",
-        app: conversation,
-        check: check_conversation,
-    },
+    Case::new(
+        "a conversation moves between the screens and stays in the history",
+        conversation,
+        check_conversation,
+    ),
+    Case::new(
+        "a child has the terminal to itself, then the app draws again",
+        keys,
+        check_child,
+    ),
+    Case::new(
+        "a value comes back from the app, and the terminal as it was",
+        keys_then_line,
+        check_value,
+    ),
+    Case::new("an error comes back from the app", keys, check_error),
+    Case::new(
+        "a panic gives the terminal back before it is reported",
+        keys_fullscreen,
+        check_panic,
+    ),
+    Case::new(
+        "frames as high as the screen leave nothing in the history",
+        full_height,
+        check_full_height,
+    ),
+    Case::new(
+        "without a terminal there is an error and no output",
+        keys,
+        check_pipe,
+    ),
     #[cfg(unix)]
-    Case {
-        name: "SIGTERM gives the terminal back before it ends the process",
-        app: terminated,
-        check: check_terminated,
-    },
+    Case::new(
+        "Ctrl+Z hands the terminal to the shell and fg draws again",
+        keys,
+        check_job,
+    )
+    .under_shell(),
+    #[cfg(unix)]
+    Case::new(
+        "Ctrl+Z does nothing where nobody could continue the app",
+        keys,
+        check_orphan,
+    ),
+    #[cfg(unix)]
+    Case::new(
+        "SIGTERM gives the terminal back before it ends the process",
+        keys_fullscreen,
+        check_terminated,
+    ),
+    #[cfg(unix)]
+    Case::new(
+        "an application takes SIGTERM itself",
+        own_signals,
+        check_own_signals,
+    ),
 ];
 
 struct Terminal {
@@ -48,11 +130,18 @@ struct Terminal {
 }
 
 impl Terminal {
-    fn open(case: &str) -> Result<Self> {
+    fn open(case: &Case) -> Result<Self> {
         let executable = std::env::current_exe()?;
-        let env = [(FIXTURE, case)];
+        let env = [(FIXTURE, case.name)];
+        let job = ["--norc", "--noprofile", "-i", "-c", "\"$0\"; fg"].map(OsStr::new);
+        let session = if case.in_shell {
+            let args = [&job[..], &[executable.as_os_str()]].concat();
+            Session::spawn(OsStr::new("bash"), &args, &env, ROWS, COLUMNS)?
+        } else {
+            Session::spawn(executable.as_os_str(), &[], &env, ROWS, COLUMNS)?
+        };
         Ok(Self {
-            session: Session::spawn(executable.as_os_str(), &[], &env, ROWS, COLUMNS)?,
+            session,
             parser: vt100::Parser::new(ROWS, COLUMNS, 1000),
             consumed: 0,
         })
@@ -84,6 +173,17 @@ impl Terminal {
 
     fn see_text(&mut self, text: &str) -> Result {
         self.see(text, |screen| screen.contents().contains(text))
+    }
+
+    /// The history and the screen once the app ended well.
+    fn see_end(&mut self) -> Result<String> {
+        let status = self.session.wait_exit()?;
+        self.check_restored()?;
+        let text = contents_with_scrollback(&mut self.parser);
+        if !status.success() {
+            return Err(format!("the app ended with {status:?}:\n{text}").into());
+        }
+        Ok(text)
     }
 
     /// Checks that a shell could go on from here.
@@ -135,12 +235,7 @@ fn check_conversation(terminal: &mut Terminal) -> Result {
     terminal.send("\x15/q")?;
     terminal.see_text("leave the chat")?;
     terminal.send("\r")?;
-    let status = terminal.session.wait_exit()?;
-    if !status.success() {
-        return Err(format!("the app ended with {status:?}").into());
-    }
-    terminal.check_restored()?;
-    let history = session::contents_with_scrollback(&mut terminal.parser);
+    let history = terminal.see_end()?;
     // The second is Markdown: "1. `reflow` counts".
     for text in [
         "What broke?",
@@ -164,38 +259,249 @@ fn check_conversation(terminal: &mut Terminal) -> Result {
     Ok(())
 }
 
-#[cfg(unix)]
-fn terminated() -> Result {
-    use ink_rs::next::{Element, Handled, KeyPress, Scope, View};
+/// An app whose keys do what a case asks for.
+fn key_app(cx: &mut Scope, (): &()) -> Element {
+    let app = cx.use_app();
+    let is_broken = cx.use_state(|| false);
+    assert!(!is_broken.get(), "a broken component");
+    let on_key = move |key: &KeyPress| {
+        if key.is("q") {
+            app.exit();
+        } else if key.is("v") {
+            app.exit_with("a value");
+        } else if key.is("e") {
+            app.exit_with_error("an error");
+        } else if key.is("p") {
+            is_broken.set(true);
+        } else if key.is("s") {
+            app.suspend_terminal(child).expect("not suspended yet");
+        } else if key.is("t") {
+            #[cfg(unix)]
+            signal_hook::low_level::raise(SIGTERM).expect("a valid signal");
+        } else {
+            return Handled::No;
+        }
+        Handled::Yes
+    };
+    View::column()
+        .focus(true)
+        .on_key(on_key)
+        .child("press a key")
+        .into()
+}
 
-    fn root(_: &mut Scope, (): &()) -> Element {
-        View::column()
-            .focus(true)
-            .on_key(|_: &KeyPress| {
-                let signal = signal_hook::consts::SIGTERM;
-                signal_hook::low_level::raise(signal).expect("a valid signal");
-                Handled::Yes
-            })
-            .child("press a key")
-            .into()
-    }
-    let options = Options {
+/// What a program does that knows nothing of the app: it reads a line.
+fn child() {
+    print!("what is your name? ");
+    io::stdout().flush().expect("a terminal");
+    let mut name = String::new();
+    io::stdin().read_line(&mut name).expect("a terminal");
+    println!("hello {}", name.trim());
+}
+
+fn keys() -> Result {
+    run_keys(Options::default())
+}
+
+fn keys_fullscreen() -> Result {
+    run_keys(Options {
         mode: Mode::Fullscreen,
         ..Options::default()
-    };
-    run(component(root, ()), options)?;
+    })
+}
+
+fn keys_then_line() -> Result {
+    keys()?;
+    child();
+    Ok(())
+}
+
+fn run_keys(options: Options) -> Result {
+    let value = run(component(key_app, ()), options)?;
+    match value.and_then(|value| value.downcast::<&str>().ok()) {
+        Some(value) => println!("the app gave {value}"),
+        None => println!("the app gave nothing"),
+    }
+    Ok(())
+}
+
+fn check_child(terminal: &mut Terminal) -> Result {
+    terminal.see_text("press a key")?;
+    terminal.send("s")?;
+    terminal.see("the child's prompt", |screen| {
+        screen.contents().contains("what is your name?") && !screen.hide_cursor()
+    })?;
+    // It is echoed only out of raw mode, and "s" would suspend again.
+    terminal.send("sq\r")?;
+    terminal.see("the app below", |screen| {
+        let text = screen.contents();
+        let end = text.split_once("what is your name? sq").map(|(_, end)| end);
+        end.is_some_and(|end| end.contains("hello sq") && end.contains("press a key"))
+    })?;
+    terminal.send("q")?;
+    terminal.see_end()?;
+    Ok(())
+}
+
+fn check_value(terminal: &mut Terminal) -> Result {
+    terminal.see_text("press a key")?;
+    terminal.send("v")?;
+    terminal.see_text("what is your name?")?;
+    terminal.send("sq\r")?;
+    let text = terminal.see_end()?;
+    ["the app gave a value", "what is your name? sq", "hello sq"]
+        .iter()
+        .all(|part| text.contains(part))
+        .then_some(())
+        .ok_or_else(|| format!("no value or no echo:\n{text}").into())
+}
+
+fn check_error(terminal: &mut Terminal) -> Result {
+    terminal.see_text("press a key")?;
+    terminal.send("e")?;
+    let status = terminal.session.wait_exit()?;
+    terminal.check_restored()?;
+    let text = contents_with_scrollback(&mut terminal.parser);
+    (status.exit_code() == 1 && text.contains("an error"))
+        .then_some(())
+        .ok_or_else(|| format!("{status:?}, no error:\n{text}").into())
+}
+
+fn check_panic(terminal: &mut Terminal) -> Result {
+    terminal.see("the alternate screen", |screen| {
+        screen.alternate_screen() && screen.contents().contains("press a key")
+    })?;
+    terminal.send("p")?;
+    let status = terminal.session.wait_exit()?;
+    terminal.check_restored()?;
+    // On the main screen, where it stays, and not as a staircase.
+    let text = contents_with_scrollback(&mut terminal.parser);
+    let message = text
+        .lines()
+        .any(|line| line.starts_with("a broken component"));
+    (status.exit_code() == 101 && message)
+        .then_some(())
+        .ok_or_else(|| format!("{status:?}, no message:\n{text}").into())
+}
+
+fn full_height() -> Result {
+    fn root(cx: &mut Scope, (): &()) -> Element {
+        let app = cx.use_app();
+        let (columns, rows) = cx.use_screen().size();
+        let frame = cx.use_ticks(Duration::from_millis(60));
+        cx.use_effect(frame >= 8, move || {
+            if frame >= 8 {
+                app.exit();
+            }
+        });
+        let digit = frame.min(8).to_string();
+        View::column()
+            .height(rows)
+            .child("top")
+            .child(View::column().grow().child(format!("frame {digit}")))
+            // Reaches the last cell of the screen, and changes it.
+            .child(Text::new(digit.repeat(columns.into())))
+            .into()
+    }
+    run(component(root, ()), Options::default())?;
+    Ok(())
+}
+
+fn check_full_height(terminal: &mut Terminal) -> Result {
+    let text = terminal.see_end()?;
+    let last = "8".repeat(COLUMNS.into());
+    let whole = ["top", "frame ", &last]
+        .iter()
+        .all(|part| text.matches(part).count() == 1);
+    (whole && text.contains("frame 8"))
+        .then_some(())
+        .ok_or_else(|| format!("other frames than the last one:\n{text}").into())
+}
+
+/// Runs the app again, with pipes in place of the terminal.
+fn check_pipe(terminal: &mut Terminal) -> Result {
+    // The one in the terminal is only there to be ended.
+    terminal.see_text("press a key")?;
+    terminal.send("q")?;
+    terminal.see_end()?;
+    let output = Command::new(std::env::current_exe()?)
+        .env(
+            FIXTURE,
+            "without a terminal there is an error and no output",
+        )
+        .stdin(Stdio::null())
+        .output()?;
+    let error = String::from_utf8_lossy(&output.stderr);
+    (output.status.code() == Some(1)
+        && output.stdout.is_empty()
+        && error.contains("not a terminal"))
+    .then_some(())
+    .ok_or_else(|| format!("{output:?}").into())
+}
+
+#[cfg(unix)]
+fn check_job(terminal: &mut Terminal) -> Result {
+    terminal.see_text("press a key")?;
+    terminal.session.send(b"\x1a")?;
+    // `fg` names the job it brings back, below what the app left.
+    terminal.see("the app below", |screen| {
+        let text = screen.contents();
+        text.split_once("\"$0\"").is_some_and(|(before, after)| {
+            !before.contains("press a key") && after.contains("press a key")
+        })
+    })?;
+    terminal.send("q")?;
+    terminal.see_end()?;
+    Ok(())
+}
+
+#[cfg(unix)]
+fn check_orphan(terminal: &mut Terminal) -> Result {
+    terminal.see_text("press a key")?;
+    terminal.send("\x1a")?;
+    std::thread::sleep(Duration::from_millis(300));
+    terminal.send("q")?;
+    terminal.see_end()?;
     Ok(())
 }
 
 #[cfg(unix)]
 fn check_terminated(terminal: &mut Terminal) -> Result {
     terminal.see_text("press a key")?;
-    terminal.send("x")?;
+    terminal.send("t")?;
     let status = terminal.session.wait_exit()?;
     if status.signal().is_none() {
         return Err(format!("the app ended with {status:?}").into());
     }
     terminal.check_restored()
+}
+
+#[cfg(unix)]
+fn own_signals() -> Result {
+    set_termination(Termination::Application)?;
+    let received = Arc::new(AtomicBool::new(false));
+    signal_hook::flag::register(SIGTERM, received.clone())?;
+    keys_fullscreen()?;
+    // The app that ran must not have put anything in its place.
+    println!("one: {}", received.swap(false, Ordering::SeqCst));
+    signal_hook::low_level::raise(SIGTERM)?;
+    println!("two: {}", received.load(Ordering::SeqCst));
+    Ok(())
+}
+
+#[cfg(unix)]
+fn check_own_signals(terminal: &mut Terminal) -> Result {
+    terminal.see_text("press a key")?;
+    terminal.send("t")?;
+    // Together they would be one event with two characters.
+    std::thread::sleep(Duration::from_millis(100));
+    terminal.send("v")?;
+    let text = terminal.see_end()?;
+    ["the app gave a value", "one: true", "two: true"]
+        .iter()
+        .all(|part| text.contains(part))
+        .then_some(())
+        .ok_or_else(|| format!("the signal went elsewhere:\n{text}").into())
 }
 
 fn main() {
@@ -215,7 +521,7 @@ fn main() {
             .filter(|case| filter.as_ref().is_none_or(|f| case.name.contains(f)))
             .map(|case| {
                 let run = || {
-                    let mut terminal = Terminal::open(case.name).map_err(|e| e.to_string())?;
+                    let mut terminal = Terminal::open(case).map_err(|e| e.to_string())?;
                     (case.check)(&mut terminal).map_err(|error| error.to_string())
                 };
                 (case.name, scope.spawn(run))
