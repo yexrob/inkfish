@@ -234,7 +234,8 @@ impl<T: 'static> Handle<T> {
 ///
 /// The handle is `Copy` and `Send`, so a background thread can carry it into
 /// [`crate::AppHandle::update`]; reads and writes happen on the UI thread.
-/// Writes after the component unmounts are ignored, reads panic.
+/// Writes after the component unmounts are ignored, reads panic; see
+/// [`Self::try_with`] for what may come that late.
 pub struct State<T>(pub(crate) Handle<T>);
 
 impl<T> Clone for State<T> {
@@ -255,6 +256,14 @@ impl<T: 'static> State<T> {
     /// Reads the value in place.
     pub fn with<R>(self, f: impl FnOnce(&T) -> R) -> R {
         f(&self.0.expect().read().value.borrow())
+    }
+
+    /// Reads the value in place, unless the component is gone. For work that
+    /// may outlive it, such as an answer from a thread.
+    pub fn try_with<R>(self, f: impl FnOnce(&T) -> R) -> Option<R> {
+        let slot = self.0.resolve()?.read();
+        let value = slot.value.borrow();
+        Some(f(&value))
     }
 
     /// Copies the value out.

@@ -239,6 +239,36 @@ fn whole_screen(cx: &mut Scope, props: &Chat) -> Element {
 }
 
 #[test]
+fn a_state_can_be_asked_after_its_component_is_gone() {
+    type Out = Rc<Cell<Option<State<u8>>>>;
+    #[derive(Clone, Default)]
+    struct Kept(Out);
+    impl PartialEq for Kept {
+        fn eq(&self, _: &Self) -> bool {
+            true
+        }
+    }
+    fn child(cx: &mut Scope, kept: &Kept) -> Element {
+        kept.0.set(Some(cx.use_state(|| 7)));
+        ().into()
+    }
+    fn parent(cx: &mut Scope, (kept, shown): &(Kept, Rc<Cell<Option<State<bool>>>>)) -> Element {
+        let is_shown = cx.use_state(|| true);
+        shown.set(Some(is_shown));
+        let child = is_shown.get().then(|| component(child, kept.clone()));
+        View::column().children(child).into()
+    }
+    let (kept, shown) = <(Kept, Rc<Cell<_>>)>::default();
+    let root = component(parent, (kept.clone(), shown.clone()));
+    let mut terminal = Terminal::new(20, 4, Mode::Inline, root);
+    let state = kept.0.get().unwrap();
+    assert_eq!(state.try_with(|value| *value), Some(7));
+    terminal.act(|| shown.get().unwrap().set(false));
+    state.set(8);
+    assert_eq!(state.try_with(|value| *value), None);
+}
+
+#[test]
 fn items_are_known_by_their_ids() {
     /// A click on an item leaves its first row.
     fn outputs(cx: &mut Scope, out: &Out) -> Element {
