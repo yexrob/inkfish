@@ -13,6 +13,8 @@ use super::tree::{Kind, NodeId, Tree};
 pub(super) struct Target {
     pub(super) rect: Rect,
     pub(super) node: NodeId,
+    /// Where the node begins, which may be out of sight.
+    pub(super) origin: (i32, i32),
 }
 
 pub(super) struct Painter<'a> {
@@ -88,10 +90,7 @@ impl<'a> Painter<'a> {
                 self.image(&image, rect, seen);
             }
             Kind::List(_) if !seen.is_empty() => {
-                self.targets.push(Target {
-                    rect: seen,
-                    node: id,
-                });
+                self.target(id, rect, seen);
                 let mut list = self.tree.take_list(id);
                 list.paint(self, rect, seen);
                 self.tree.put_list(id, list);
@@ -100,12 +99,17 @@ impl<'a> Painter<'a> {
         }
     }
 
+    fn target(&mut self, node: NodeId, rect: Rect, seen: Rect) {
+        self.targets.push(Target {
+            rect: seen,
+            node,
+            origin: (rect.x0, rect.y0),
+        });
+    }
+
     fn view(&mut self, id: NodeId, look: &Look, rect: Rect, seen: Rect) {
         if look.bg.is_some() || look.border.is_some() || look.on_click.is_some() {
-            self.targets.push(Target {
-                rect: seen,
-                node: id,
-            });
+            self.target(id, rect, seen);
         }
         if let Some(bg) = look.bg {
             // Text below an overlay must not show through it.
@@ -222,7 +226,7 @@ impl<'a> Painter<'a> {
         let Some(gutter) = node.text.gutter().cloned() else {
             return;
         };
-        let inside = node.text.beside_gutter(rect);
+        let inside = node.text.inside(rect);
         let (lines, content) = node.lines(inside.width());
         let rows = lines.rows.iter().enumerate();
         let mut shown = rows
@@ -252,9 +256,14 @@ impl<'a> Painter<'a> {
 
     fn text(&mut self, id: NodeId, rect: Rect, clip: Rect, marks: &[Mark]) {
         self.gutter(id, rect, clip);
+        let inside = self.tree.text_mut(id).text.inside(rect);
+        if let Some(editing) = self.tree.text_mut(id).text.edited() {
+            editing.columns.set(inside.width() as usize);
+            self.target(id, inside, clip);
+        }
         let store = self.tree.store.clone();
         let node = self.tree.text_mut(id);
-        let rect = node.text.beside_gutter(rect);
+        let rect = inside;
         let lines = node.shape.at(&node.text, rect.width() as usize);
         let content = node.text.content();
         let first = (clip.y0 - rect.y0) as usize;

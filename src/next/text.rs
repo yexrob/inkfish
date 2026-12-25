@@ -1,6 +1,7 @@
 //! Text that keeps its source: line breaking yields byte ranges, so any
 //! column on screen maps back to an offset and any offset to a position.
 
+use std::cell::Cell;
 use std::ops::Range;
 use std::rc::Rc;
 
@@ -64,6 +65,20 @@ impl Spans {
     }
 }
 
+/// What an input box and its text tell each other.
+pub(super) struct Editing {
+    /// The columns the text breaks at, once drawn.
+    pub(super) columns: Rc<Cell<usize>>,
+    /// Gets the place in the text that was clicked.
+    pub(super) on_click: Box<dyn Fn(usize)>,
+}
+
+impl std::fmt::Debug for Editing {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.debug_struct("Editing").finish_non_exhaustive()
+    }
+}
+
 /// A block of styled text.
 #[derive(Clone, Debug)]
 pub struct Text {
@@ -78,6 +93,7 @@ pub struct Text {
     gutter: Option<Rc<Gutter>>,
     language: Option<Rc<str>>,
     gaps: Rc<[usize]>,
+    editing: Option<Rc<Editing>>,
 }
 
 impl Text {
@@ -95,6 +111,7 @@ impl Text {
             gutter: None,
             language: None,
             gaps: Rc::default(),
+            editing: None,
         }
     }
 
@@ -206,15 +223,31 @@ impl Text {
         self.gutter.as_ref()
     }
 
-    pub(super) fn gutter_width(&self) -> usize {
-        self.gutter.as_ref().map_or(0, |gutter| gutter.width())
+    /// Lets an input box edit the text.
+    pub(super) fn editing(mut self, editing: Editing) -> Self {
+        self.editing = Some(Rc::new(editing));
+        self
     }
 
-    /// Where the lines are when the text with its gutter is at `rect`.
-    pub(super) fn beside_gutter(&self, rect: Rect) -> Rect {
-        let x0 = rect.x0 + self.gutter_width() as i32;
+    pub(super) fn edited(&self) -> Option<&Rc<Editing>> {
+        self.editing.as_ref()
+    }
+
+    /// The columns kept free on either side of the lines: on the left for the
+    /// gutter, on the right for a cursor after the last character.
+    pub(super) fn margins(&self) -> (usize, usize) {
+        let gutter = self.gutter.as_ref().map_or(0, |gutter| gutter.width());
+        let cursor = self.cursor.is_some() || self.editing.is_some();
+        (gutter, usize::from(cursor))
+    }
+
+    /// Where the lines are when the text with its margins is at `rect`.
+    pub(super) fn inside(&self, rect: Rect) -> Rect {
+        let (left, right) = self.margins();
+        let x0 = (rect.x0 + left as i32).min(rect.x1);
         Rect {
-            x0: x0.min(rect.x1),
+            x0,
+            x1: (rect.x1 - right as i32).max(x0),
             ..rect
         }
     }
@@ -242,7 +275,7 @@ impl Text {
     /// Whether both break into the same lines.
     pub(super) fn same_shape(&self, other: &Self) -> bool {
         self.wrap == other.wrap
-            && self.gutter_width() == other.gutter_width()
+            && self.margins() == other.margins()
             && (Rc::ptr_eq(&self.content, &other.content) || self.content == other.content)
     }
 
@@ -596,6 +629,18 @@ impl Lines {
         width(text, line.start..offset.clamp(line.start, line.end))
     }
 
+    /// Where in the text a cursor at `column` of `row` stands, or as near to
+    /// it as one can on that row.
+    pub(super) fn cursor_at(&self, text: &str, row: usize, column: usize) -> usize {
+        let offset = self.cluster_at(text, row, column).start;
+        if self.row_of(offset) <= row {
+            return offset;
+        }
+        // The end of a full row is the start of the next one.
+        let last = clusters(text, self.rows[row].range()).last();
+        last.map_or(offset, |cluster| cluster.start)
+    }
+
     /// The bytes of the cluster drawn at `column` of `row`; empty at the end
     /// of the row when the column lies past it.
     pub(super) fn cluster_at(&self, text: &str, row: usize, column: usize) -> Range<usize> {
@@ -613,7 +658,7 @@ impl Lines {
     }
 }
 
-/// The lines of one text at the widths layout asks about, without its gutter.
+/// The lines of one text at the widths layout asks about, without its margins.
 #[derive(Default)]
 pub(super) struct Shape {
     natural: Option<Lines>,

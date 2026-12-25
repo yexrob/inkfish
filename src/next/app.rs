@@ -254,19 +254,15 @@ impl App {
     }
 
     /// The topmost node at a place, and the list it is or belongs to.
-    fn target(&self, (x, y): (i32, i32)) -> (Option<NodeId>, Option<NodeId>) {
-        let node = self
-            .targets
-            .iter()
-            .rev()
-            .find(|target| target.rect.contains(x, y))
-            .map(|target| target.node);
-        let list = node.and_then(|node| {
+    fn target(&self, (x, y): (i32, i32)) -> (Option<&Target>, Option<NodeId>) {
+        let mut targets = self.targets.iter().rev();
+        let target = targets.find(|target| target.rect.contains(x, y));
+        let list = target.and_then(|target| {
             self.tree
-                .ancestors(node)
+                .ancestors(target.node)
                 .find(|&id| matches!(self.tree.node(id).kind, Kind::List(_)))
         });
-        (node, list)
+        (target, list)
     }
 
     /// Lets a list work on the tree it is part of, if it is still there.
@@ -415,12 +411,15 @@ impl App {
             self.copy_step();
         }
         let is_click = !moved && (clicks == 1 || list.is_none());
-        if is_click && let Some(node) = self.target(at).0 {
+        if is_click && let Some(&Target { node, origin, .. }) = self.target(at).0 {
+            let clicked = (at.0 - origin.0, at.1 - origin.1);
             let handler = self
                 .tree
                 .ancestors(node)
                 .find_map(|id| self.tree.look(id)?.on_click.clone());
-            if let Some(handler) = handler {
+            if let Some((editing, offset)) = self.tree.edited_at(node, clicked) {
+                (editing.on_click)(offset);
+            } else if let Some(handler) = handler {
                 handler();
             }
         }

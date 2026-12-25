@@ -31,7 +31,7 @@ mod workshop;
 
 pub use crate::driver::next::run;
 pub use app::Options;
-pub use components::Spinner;
+pub use components::{Choice, Draft, Input, Select, Spinner};
 pub use element::{Align, Element, Inset, Justify, View, component};
 pub use event::{Code, Handled, KeyPress};
 pub use feed::{Feed, ItemId};

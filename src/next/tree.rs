@@ -18,7 +18,7 @@ use super::image::Image;
 use super::list::ListNode;
 use super::screen::Mode;
 use super::state::Store;
-use super::text::{Lines, Shape, Text, floor_offset};
+use super::text::{Editing, Lines, Shape, Text, floor_offset};
 use crate::Key;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -682,7 +682,7 @@ impl Tree {
                 let rect = self.rect(child);
                 let rect = Rect::sized(origin.0, origin.1, rect.width(), rect.height());
                 if is_selectable {
-                    let rect = self.text(child).beside_gutter(rect);
+                    let rect = self.text(child).inside(rect);
                     boxes.texts.push(TextBox { node: child, rect });
                 } else {
                     boxes.decor.push(rect.y0..rect.y1);
@@ -745,6 +745,24 @@ impl Tree {
         })
     }
 
+    /// The place in the text of an input box that is shown at `(x, y)`.
+    pub(super) fn edited_at(
+        &mut self,
+        id: NodeId,
+        (x, y): (i32, i32),
+    ) -> Option<(Rc<Editing>, usize)> {
+        // It may be gone since it was drawn.
+        self.get(id)?;
+        let rect = self.rect(id);
+        let Kind::Text(text) = &mut self.node_mut(id).kind else {
+            return None;
+        };
+        let editing = text.text.edited()?.clone();
+        let (lines, content) = text.lines(text.text.inside(rect).width());
+        let offset = lines.cursor_at(content, y.max(0) as usize, x.max(0) as usize);
+        Some((editing, offset))
+    }
+
     /// The row the cursor is on, if it is in this text.
     fn cursor_rows(&mut self, id: NodeId) -> Option<Range<i32>> {
         let rect = self.rect(id);
@@ -752,7 +770,7 @@ impl Tree {
             return None;
         };
         let offset = text.text.cursor_offset()?;
-        let (lines, content) = text.lines(text.text.beside_gutter(rect).width());
+        let (lines, content) = text.lines(text.text.inside(rect).width());
         let row = lines.row_of(floor_offset(content, offset)) as i32;
         Some(row..row + 1)
     }
@@ -858,7 +876,7 @@ impl TextNode {
 
     /// Whether the first `rows` rows of the text at `rect` have their colors.
     fn prepare(&mut self, rect: Rect, rows: i32, store: &Store) -> bool {
-        let width = self.text.beside_gutter(rect).width() as usize;
+        let width = self.text.inside(rect).width() as usize;
         let lines = self.shape.at(&self.text, width);
         let last = lines.rows.iter().take(rows as usize).next_back();
         match (self.text.code(), last) {
@@ -871,17 +889,18 @@ impl TextNode {
     }
 
     fn measure(&mut self, known: Size<Option<f32>>, available: Size<AvailableSpace>) -> Size<f32> {
-        let gutter = self.text.gutter_width();
+        let (left, right) = self.text.margins();
+        let margins = left + right;
         let columns = match (known.width, available.width) {
-            (Some(width), _) => (width as usize).saturating_sub(gutter),
+            (Some(width), _) => (width as usize).saturating_sub(margins),
             (None, AvailableSpace::Definite(width)) => (width as usize)
-                .saturating_sub(gutter)
+                .saturating_sub(margins)
                 .min(self.shape.natural_width(&self.text)),
             (None, AvailableSpace::MaxContent) => self.shape.natural_width(&self.text),
             (None, AvailableSpace::MinContent) => self.shape.min_width(&self.text),
         };
         Size {
-            width: known.width.unwrap_or((gutter + columns) as f32),
+            width: known.width.unwrap_or((margins + columns) as f32),
             height: known
                 .height
                 .unwrap_or_else(|| self.shape.at(&self.text, columns).rows.len() as f32),

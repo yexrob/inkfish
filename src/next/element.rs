@@ -318,6 +318,12 @@ impl View {
         self
     }
 
+    /// As wide as the enclosing view, less what rigid siblings take.
+    pub(super) fn full_width(mut self) -> Self {
+        self.layout.size.width = Dimension::percent(1.0);
+        self
+    }
+
     /// Keeps its size when its siblings need more than there is.
     pub fn rigid(mut self) -> Self {
         self.layout.flex_shrink = 0.0;

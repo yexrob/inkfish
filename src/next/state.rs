@@ -279,6 +279,19 @@ impl<T: 'static> State<T> {
     }
 }
 
+impl<T: 'static> State<T> {
+    /// Changes the value in place, unless `f` returns that it did not.
+    pub(super) fn change(self, f: impl FnOnce(&mut T) -> bool) -> bool {
+        self.0.resolve().is_some_and(|slot| {
+            let changed = f(&mut slot.value.borrow_mut());
+            if changed {
+                slot.changed();
+            }
+            changed
+        })
+    }
+}
+
 impl State<u64> {
     /// Counts on. Returns whether the counter is still there.
     pub(super) fn add(self, more: u64) -> bool {

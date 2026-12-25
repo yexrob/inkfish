@@ -91,7 +91,7 @@ impl Tree {
                 let Kind::Text(text) = &mut self.node_mut(id).kind else {
                     return None;
                 };
-                let width = text.text.beside_gutter(rect).width();
+                let width = text.text.inside(rect).width();
                 Some(y + text.lines(width).0.row_of(offset) as i32)
             }
         }
