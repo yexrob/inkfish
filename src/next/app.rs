@@ -471,6 +471,7 @@ impl App {
     }
 
     pub(crate) fn step(&mut self, now: Duration) -> Next {
+        self.store.timers.advance(now);
         if self.escape_at.is_some_and(|due| due <= now) {
             self.escape_at = None;
             if let Some(escape) = self.parser.flush_pending_escape() {
@@ -507,6 +508,7 @@ impl App {
             work.then_some(now),
             self.escape_at,
             self.answer_due(),
+            self.store.timers.due(),
             self.press
                 .as_ref()
                 .and_then(|press| Some(press.drag_scroll.as_ref()?.due)),

@@ -691,35 +691,62 @@ impl Tree {
         }
     }
 
-    /// Rows to move the content of a clipped view up by so that the cursor
-    /// shows: as before, or no further than it takes.
-    pub(super) fn scroll_to_cursor(&mut self, view: NodeId) -> i32 {
+    /// Rows to move the content of a clipped view up by so that what matters
+    /// in it shows: as before, or no further than it takes.
+    pub(super) fn scroll_into_view(&mut self, view: NodeId) -> i32 {
         let inside = self.inside(view);
         let height = inside.height();
-        let cursor = self.cursor_row(view, -inside.y0);
-        let scroll = cursor.map_or(0, |(row, bottom)| {
+        let wanted = self
+            .find_row(view, -inside.y0, &|tree, id| tree.cursor_rows(id))
+            .or_else(|| self.find_row(view, -inside.y0, &|tree, id| tree.revealed_rows(id)));
+        let bottom = self.bottom(&self.node(view).children).unwrap_or(0) - inside.y0;
+        let scroll = wanted.map_or(0, |rows| {
             let scroll = self.node(view).scroll;
-            scroll.min(row).max(row + 1 - height).min(bottom - height)
+            // Of more than fits, the beginning shows.
+            let scroll = scroll.max(rows.end - height).min(rows.start);
+            scroll.min(bottom - height)
         });
         let scroll = scroll.max(0);
         self.node_mut(view).scroll = scroll;
         scroll
     }
 
-    /// The row of the cursor below a node, and where the text it is in ends.
-    fn cursor_row(&mut self, id: NodeId, y: i32) -> Option<(i32, i32)> {
+    /// The first rows `find` names below a node, which is at `y`. It names
+    /// them from the top of the node it is given.
+    fn find_row(
+        &mut self,
+        id: NodeId,
+        y: i32,
+        find: &impl Fn(&mut Self, NodeId) -> Option<Range<i32>>,
+    ) -> Option<Range<i32>> {
         (0..self.node(id).children.len()).find_map(|index| {
             let child = self.node(id).children[index];
-            let rect = self.is_host(child).then(|| self.rect(child));
-            let y = y + rect.map_or(0, |rect| rect.y0);
-            if let (Some(rect), Kind::Text(text)) = (rect, &mut self.node_mut(child).kind) {
-                let offset = text.text.cursor_offset()?;
-                let (lines, content) = text.lines(rect.width());
-                let row = lines.row_of(floor_offset(content, offset)) as i32;
-                return Some((y + row, y + rect.height()));
+            let mut y = y;
+            if self.is_host(child) {
+                y += self.rect(child).y0;
+                if let Some(rows) = find(self, child) {
+                    return Some(y + rows.start..y + rows.end);
+                }
             }
-            self.cursor_row(child, y)
+            self.find_row(child, y, find)
         })
+    }
+
+    /// The row the cursor is on, if it is in this text.
+    fn cursor_rows(&mut self, id: NodeId) -> Option<Range<i32>> {
+        let width = self.rect(id).width();
+        let Kind::Text(text) = &mut self.node_mut(id).kind else {
+            return None;
+        };
+        let offset = text.text.cursor_offset()?;
+        let (lines, content) = text.lines(width);
+        let row = lines.row_of(floor_offset(content, offset)) as i32;
+        Some(row..row + 1)
+    }
+
+    fn revealed_rows(&mut self, id: NodeId) -> Option<Range<i32>> {
+        let is_revealed = self.look(id).is_some_and(|look| look.reveal);
+        is_revealed.then(|| 0..self.rect(id).height())
     }
 
     pub(super) fn set_mode(&mut self, mode: Mode) {

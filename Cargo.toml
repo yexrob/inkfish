@@ -32,7 +32,7 @@ image = ["dep:image"]
 image = { version = "0.25", optional = true, default-features = false, features = ["png", "jpeg", "gif", "webp"] }
 ink-rs-macros = { path = "macros", version = "0.1.1", optional = true }
 tokio = { version = "1.54", optional = true, default-features = false, features = ["rt", "sync", "time"] }
-taffy = { version = "0.15", default-features = false, features = ["std", "taffy_tree", "flexbox"] }
+taffy = { version = "0.15", default-features = false, features = ["std", "taffy_tree", "flexbox", "grid"] }
 unicode-normalization = "0.1"
 unicode-segmentation = "1.13"
 
@@ -198,4 +198,8 @@ required-features = ["next", "image"]
 
 [[test]]
 name = "next"
+required-features = ["next"]
+
+[[test]]
+name = "next_components"
 required-features = ["next"]

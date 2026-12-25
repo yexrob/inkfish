@@ -5,8 +5,9 @@ use std::marker::PhantomData;
 use std::rc::Rc;
 
 use taffy::prelude::{
-    AlignItems, Dimension, FlexDirection, JustifyContent, LengthPercentage, LengthPercentageAuto,
-    Position, Rect, Size, TaffyAuto, TaffyZero,
+    AlignItems, Dimension, Display, FlexDirection, JustifyContent, LengthPercentage,
+    LengthPercentageAuto, MaxTrackSizingFunction, MinTrackSizingFunction, Position, Rect, Size,
+    TaffyAuto, TaffyMaxContent, TaffyZero, minmax,
 };
 
 use super::event::{Handled, KeyPress};
@@ -211,16 +212,18 @@ pub(super) type ClickHandler = Rc<dyn Fn()>;
 pub(super) struct Look {
     pub(super) border: Option<(BorderStyle, Style)>,
     pub(super) bar: Option<(char, Style)>,
+    pub(super) rule: Option<(char, Style)>,
     pub(super) bg: Option<Color>,
     pub(super) clip: bool,
     pub(super) focus: bool,
+    pub(super) reveal: bool,
     pub(super) sealed: Option<usize>,
     pub(super) on_key: Option<KeyHandler>,
     pub(super) on_paste: Option<PasteHandler>,
     pub(super) on_click: Option<ClickHandler>,
 }
 
-/// A flexible box, laid out by the rules of CSS flexbox.
+/// A box, laid out by the rules of CSS: a flexbox, or a grid.
 pub struct View {
     pub(super) layout: taffy::Style,
     pub(super) look: Look,
@@ -251,6 +254,21 @@ impl View {
     /// Children below each other.
     pub fn column() -> Self {
         Self::new(FlexDirection::Column)
+    }
+
+    /// Children in rows of so many `columns`, which line up across the rows.
+    ///
+    /// A column is as wide as its widest child. When that is too much, the
+    /// columns share the width equally, but none gets more than it needs.
+    pub fn grid(columns: usize) -> Self {
+        let mut view = Self::new(FlexDirection::Row);
+        let column = minmax(
+            MinTrackSizingFunction::ZERO,
+            MaxTrackSizingFunction::MAX_CONTENT,
+        );
+        view.layout.display = Display::Grid;
+        view.layout.grid_template_columns = vec![column; columns.max(1)];
+        view
     }
 
     /// Adds a child.
@@ -307,11 +325,19 @@ impl View {
     }
 
     /// Cells between children.
-    pub fn gap(mut self, cells_between: u16) -> Self {
-        self.layout.gap = Size {
-            width: cells(cells_between),
-            height: cells(cells_between),
-        };
+    pub fn gap(self, cells_between: u16) -> Self {
+        self.gap_x(cells_between).gap_y(cells_between)
+    }
+
+    /// Columns between children side by side.
+    pub fn gap_x(mut self, columns: u16) -> Self {
+        self.layout.gap.width = cells(columns);
+        self
+    }
+
+    /// Rows between children below each other.
+    pub fn gap_y(mut self, rows: u16) -> Self {
+        self.layout.gap.height = cells(rows);
         self
     }
 
@@ -369,14 +395,21 @@ impl View {
         self
     }
 
-    /// Cuts off children at the edges, inside a border. When the terminal cursor is in a text
-    /// below, the content moves up as far as it takes to show it.
+    /// Cuts off children at the edges, inside a border. The content moves up
+    /// as far as it takes to show the terminal cursor, or else the first view
+    /// below that asks for it with [`Self::reveal`].
     pub fn clip(mut self) -> Self {
         self.look.clip = true;
         self.layout.min_size = Size {
             width: LengthPercentageAuto::ZERO,
             height: LengthPercentageAuto::ZERO,
         };
+        self
+    }
+
+    /// Whether a clipped view around this one moves its content to show it.
+    pub fn reveal(mut self, reveal: bool) -> Self {
+        self.look.reveal = reveal;
         self
     }
 
@@ -401,6 +434,7 @@ impl View {
             bottom: cells(1),
         };
         self.look.bar = None;
+        self.look.rule = None;
         self.look.border = Some((border, style));
         self
     }
@@ -408,13 +442,25 @@ impl View {
     /// Draws `glyph` down the left edge, in a column of its own. Replaces a
     /// border.
     pub fn bar(mut self, glyph: char, style: Style) -> Self {
-        self.layout.border = Rect {
-            left: cells(1),
-            ..Rect::zero()
-        };
-        self.look.border = None;
+        self.drop_border();
+        self.layout.border.left = cells(1);
         self.look.bar = Some((glyph, style));
         self
+    }
+
+    /// Draws `glyph` along the top edge, in a row of its own. Replaces a
+    /// border. Without children this is a line as wide as the view.
+    pub fn rule(mut self, glyph: char, style: Style) -> Self {
+        self.drop_border();
+        self.layout.border.top = cells(1);
+        self.look.rule = Some((glyph, style));
+        self
+    }
+
+    fn drop_border(&mut self) {
+        if self.look.border.take().is_some() {
+            self.layout.border = Rect::zero();
+        }
     }
 
     /// Fills the background.

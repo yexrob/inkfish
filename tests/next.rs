@@ -4,103 +4,16 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::Duration;
 
-use ink_rs::next::testing::Harness;
 use ink_rs::next::{
-    Element, Feed, Handled, Inset, ItemId, List, ListHandle, Mode, Options, Scope, Screen,
-    SelectionStage, State, Style, Text, View, component,
+    Element, Feed, Handled, Inset, ItemId, List, ListHandle, Mode, Scope, Screen, SelectionStage,
+    State, Style, Text, View, component,
 };
 use ink_rs::{BorderStyle, Color};
 
-struct Terminal {
-    harness: Harness,
-    parser: vt100::Parser,
-    size: (u16, u16),
-}
+#[path = "common/next.rs"]
+mod terminal;
 
-impl Terminal {
-    fn new(columns: u16, rows: u16, mode: Mode, root: impl Into<Element>) -> Self {
-        let options = Options {
-            mode,
-            ..Options::default()
-        };
-        let mut terminal = Self {
-            harness: Harness::new(columns, rows, options, root),
-            parser: vt100::Parser::new(rows, columns, 10_000),
-            size: (columns, rows),
-        };
-        terminal.sync();
-        terminal
-    }
-
-    /// Shows the app's output and returns it.
-    fn sync(&mut self) -> String {
-        let output = self.harness.take_output();
-        self.parser.process(output.as_bytes());
-        output
-    }
-
-    fn input(&mut self, bytes: &str) -> String {
-        self.harness.input(bytes);
-        self.sync()
-    }
-
-    fn act(&mut self, f: impl FnOnce()) -> String {
-        f();
-        // A request is served by one frame, and a search shows in the next.
-        self.harness.advance(Duration::from_millis(50));
-        self.sync()
-    }
-
-    fn resize(&mut self, columns: u16, rows: u16) {
-        self.parser.screen_mut().set_size(rows, columns);
-        self.size = (columns, rows);
-        self.harness.resize(columns, rows);
-        // Inline, the app waits for the size to hold still.
-        self.harness.advance(Duration::from_millis(350));
-        self.sync();
-    }
-
-    fn mouse(&mut self, button: u8, x: u16, y: u16, down: bool) -> String {
-        let end = if down { 'M' } else { 'm' };
-        self.input(&format!("\x1b[<{button};{};{}{end}", x + 1, y + 1))
-    }
-
-    fn rows(&self) -> Vec<String> {
-        self.parser.screen().rows(0, self.size.0).collect()
-    }
-
-    fn row(&self, y: usize) -> String {
-        self.rows()[y].clone()
-    }
-
-    /// The row and column of the first place that shows `text`.
-    fn find(&self, text: &str) -> Option<(u16, u16)> {
-        self.rows().iter().enumerate().find_map(|(y, row)| {
-            let x = row[..row.find(text)?].chars().count();
-            Some((x as u16, y as u16))
-        })
-    }
-
-    /// History and screen, as someone scrolling back would read them.
-    fn transcript(&mut self) -> Vec<String> {
-        let (columns, rows) = self.size;
-        self.parser.screen_mut().set_scrollback(usize::MAX);
-        let mut above = self.parser.screen().scrollback();
-        let mut output = Vec::new();
-        while above > 0 {
-            self.parser.screen_mut().set_scrollback(above);
-            let count = above.min(usize::from(rows));
-            output.extend(self.parser.screen().rows(0, columns).take(count));
-            above -= count;
-        }
-        self.parser.screen_mut().set_scrollback(0);
-        output.extend(self.rows());
-        while output.last().is_some_and(String::is_empty) {
-            output.pop();
-        }
-        output
-    }
-}
+use terminal::Terminal;
 
 /// Lets a test hold what the components made.
 #[derive(Clone)]
@@ -561,6 +474,78 @@ fn a_clipped_view_shows_the_cursor() {
 }
 
 #[test]
+fn a_clipped_view_shows_what_is_revealed() {
+    fn menu(cx: &mut Scope, (): &()) -> Element {
+        let current = cx.use_state(|| 0);
+        let row = |index| {
+            let mark = if index == current.get() { ">" } else { " " };
+            View::row()
+                .reveal(index == current.get())
+                .child(format!("{mark} {index}"))
+        };
+        View::column()
+            .focus(true)
+            .on_key(move |key| {
+                current.set(key.text().and_then(|text| text.parse().ok()).unwrap_or(0));
+                Handled::Yes
+            })
+            .max_height(3)
+            .clip()
+            .children((0..9).map(row))
+            .into()
+    }
+    let mut terminal = Terminal::new(20, 9, Mode::Inline, component(menu, ()));
+    let shown = |terminal: &mut Terminal, key| {
+        terminal.input(key);
+        terminal.rows()[..3].join(",")
+    };
+    assert_eq!(shown(&mut terminal, "1"), "  0,> 1,  2");
+    assert_eq!(shown(&mut terminal, "5"), "  3,  4,> 5");
+    assert_eq!(shown(&mut terminal, "4"), "  3,> 4,  5");
+    assert_eq!(shown(&mut terminal, "2"), "> 2,  3,  4");
+    assert_eq!(shown(&mut terminal, "8"), "  6,  7,> 8");
+}
+
+#[test]
+fn grid_columns_line_up_and_share_what_there_is() {
+    let table = || {
+        let rule = || View::column().rule('─', Style::new()).into();
+        let cells: [Element; 9] = [
+            "id".into(),
+            "name".into(),
+            "what it is for".into(),
+            rule(),
+            rule(),
+            rule(),
+            "7".into(),
+            "a".into(),
+            "nothing at all".into(),
+        ];
+        View::grid(3).gap_x(2).children(cells)
+    };
+    let terminal = Terminal::new(40, 6, Mode::Inline, table());
+    assert_eq!(
+        terminal.rows()[..3],
+        [
+            "id  name  what it is for",
+            "──  ────  ──────────────",
+            "7   a     nothing at all"
+        ]
+    );
+    let terminal = Terminal::new(18, 6, Mode::Inline, table());
+    assert_eq!(
+        terminal.rows()[..5],
+        [
+            "id  name  what it",
+            "          is for",
+            "──  ────  ────────",
+            "7   a     nothing",
+            "          at all"
+        ]
+    );
+}
+
+#[test]
 fn inline_a_list_searches_but_leaves_scrolling_to_the_terminal() {
     let chat = Chat::numbered(50);
     let (mut terminal, handles) = chat.open(20, 10, Mode::Inline);
@@ -730,8 +715,7 @@ fn final_items_enter_the_history_once_across_mode_switches() {
     expected.push("prompt".into());
     assert_eq!(terminal.transcript(), expected);
 
-    let output = terminal.harness.finish();
-    terminal.parser.process(output.as_bytes());
+    terminal.finish();
     assert!(!terminal.parser.screen().alternate_screen());
     assert!(!terminal.parser.screen().hide_cursor());
 }
@@ -938,17 +922,7 @@ fn an_app_started_inline_leaves_its_whole_frame_when_it_ends_fullscreen() {
         let rows: Vec<_> = (0..8).map(|n| format!("row {n}")).collect();
         handles.feed.push(rows.join("\n"));
     });
-    let Terminal {
-        harness,
-        mut parser,
-        size,
-    } = terminal;
-    parser.process(harness.finish().as_bytes());
-    let mut terminal = Terminal {
-        harness: Harness::new(1, 1, Options::default(), ()),
-        parser,
-        size,
-    };
+    terminal.finish();
     let mut expected: Vec<_> = (0..2).map(|n| format!("item {n}")).collect();
     expected.extend((0..8).map(|n| format!("row {n}")));
     expected.push("prompt".into());

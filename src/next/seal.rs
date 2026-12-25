@@ -97,7 +97,7 @@ impl Tree {
     }
 
     /// Where the last of `nodes` that takes up space ends.
-    fn bottom(&self, nodes: &[NodeId]) -> Option<i32> {
+    pub(super) fn bottom(&self, nodes: &[NodeId]) -> Option<i32> {
         nodes.iter().rev().find_map(|&id| {
             if self.is_host(id) {
                 Some(self.rect(id).y1)

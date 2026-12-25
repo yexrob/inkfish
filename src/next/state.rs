@@ -11,6 +11,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use super::image::Gallery;
 use super::screen::{Mode, ScreenState};
+use super::timer::Timers;
 use super::track::{Readers, Watched};
 use super::tree::NodeId;
 use crate::runtime::UpdateQueue;
@@ -31,6 +32,7 @@ pub(super) struct Store {
     stale: Cell<bool>,
     pub(super) readers: Readers,
     pub(super) screen: ScreenState,
+    pub(super) timers: Timers,
     pub(super) queue: Arc<UpdateQueue>,
     pub(super) gallery: RefCell<Gallery>,
 }
@@ -52,6 +54,7 @@ impl Store {
             stale: Cell::new(true),
             readers: Readers::default(),
             screen: ScreenState::new(mode, size),
+            timers: Timers::default(),
             gallery: RefCell::new(Gallery::new(id, queue.clone())),
             queue,
         });
@@ -270,5 +273,13 @@ impl<T: 'static> State<T> {
             f(&mut slot.value.borrow_mut());
             slot.changed();
         }
+    }
+}
+
+impl State<u64> {
+    /// Counts on. Returns whether the counter is still there.
+    pub(super) fn add(self, more: u64) -> bool {
+        self.update(|count| *count += more);
+        self.0.resolve().is_some()
     }
 }

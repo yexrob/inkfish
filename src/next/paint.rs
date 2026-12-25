@@ -73,7 +73,7 @@ impl<'a> Painter<'a> {
                         x1: rect.x0 + inside.x1,
                         y1: rect.y0 + inside.y1,
                     };
-                    (seen.intersect(inside), self.tree.scroll_to_cursor(id))
+                    (seen.intersect(inside), self.tree.scroll_into_view(id))
                 } else {
                     (clip, 0)
                 };
@@ -114,6 +114,11 @@ impl<'a> Painter<'a> {
         if let Some((glyph, style)) = &look.bar {
             for y in seen.y0..seen.y1 {
                 self.glyph((rect.x0, y), *glyph, style, seen);
+            }
+        }
+        if let Some((glyph, style)) = &look.rule {
+            for x in seen.x0..seen.x1 {
+                self.glyph((x, rect.y0), *glyph, style, seen);
             }
         }
         let Some((border, style)) = &look.border else {

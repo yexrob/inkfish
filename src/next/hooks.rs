@@ -2,6 +2,7 @@
 
 use std::any::Any;
 use std::rc::Rc;
+use std::time::Duration;
 
 use super::feed::{Feed, Items};
 use super::list::{ListHandle, ListShared};
@@ -179,6 +180,17 @@ impl Scope {
             run,
             held: None,
         });
+    }
+
+    /// How many times `every` has passed since the first render. The component
+    /// renders again each time, but no more often than frames are drawn.
+    ///
+    /// The clock runs while the component is mounted, and keeps the app busy;
+    /// give what moves a small component of its own that comes and goes.
+    pub fn use_ticks(&mut self, every: Duration) -> u64 {
+        let ticks = self.use_state(|| 0);
+        self.store.timers.run(ticks, every);
+        ticks.get()
     }
 
     /// A handle for background threads: it queues work on the UI thread and
