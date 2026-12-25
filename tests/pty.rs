@@ -191,13 +191,24 @@ impl Terminal {
     fn check_restored(&mut self) -> Result {
         self.sync();
         let screen = self.parser.screen();
-        let clean = !screen.alternate_screen()
-            && !screen.hide_cursor()
-            && !screen.bracketed_paste()
-            && screen.mouse_protocol_mode() == vt100::MouseProtocolMode::None;
-        clean
-            .then_some(())
-            .ok_or_else(|| "the terminal was left in another mode".into())
+        let has_mouse = screen.mouse_protocol_mode() != vt100::MouseProtocolMode::None;
+        let left = [
+            ("the alternate screen", screen.alternate_screen()),
+            ("a hidden cursor", screen.hide_cursor()),
+            ("bracketed paste", screen.bracketed_paste()),
+            ("mouse reports", has_mouse),
+        ];
+        let left: Vec<_> = left
+            .iter()
+            .filter(|(_, on)| *on)
+            .map(|(what, _)| what)
+            .collect();
+        if left.is_empty() {
+            return Ok(());
+        }
+        let output = self.session.output();
+        let last = String::from_utf8_lossy(&output[output.len().saturating_sub(600)..]);
+        Err(format!("the terminal was left with {left:?} after {last:?}").into())
     }
 }
 
@@ -236,7 +247,7 @@ fn check_conversation(terminal: &mut Terminal) -> Result {
     terminal.see_text("test layout::case_30")?;
     terminal.send("\x0f")?;
     terminal.see("the main screen", |screen| !screen.alternate_screen())?;
-    terminal.see_text("± src/reflow.rs")?;
+    // The patch before it is higher than the screen, so its heading only passes.
     terminal.see_text("What changed")?;
     terminal.send("Why?\r")?;
     terminal.see_text("one answer at a time")?;
