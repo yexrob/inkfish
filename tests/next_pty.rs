@@ -135,13 +135,20 @@ fn check_chat(terminal: &mut Terminal) -> Result {
     }
     terminal.check_restored()?;
     let history = session::contents_with_scrollback(&mut terminal.parser);
-    for text in ["What broke?", "$ cargo test", "case_00", "case_59"] {
+    // The second is Markdown: "1. `reflow` counts".
+    for text in [
+        "What broke?",
+        "1. reflow counts",
+        "$ cargo test",
+        "case_00",
+        "case_59",
+    ] {
         let count = history.matches(text).count();
         if count != 1 {
             return Err(format!("{text:?} is {count} times in the history:\n{history}").into());
         }
     }
-    for text in ["Why?", "● ready"] {
+    for text in ["**", "Why?", "● ready"] {
         if history.contains(text) {
             return Err(format!("{text:?} was left behind:\n{history}").into());
         }
