@@ -11,13 +11,14 @@ use taffy::prelude::{
 
 use super::event::{Handled, KeyPress};
 use super::hooks::Scope;
+use super::image::Image;
 use super::list::List;
 use super::style::Style;
 use super::text::{Spans, Text};
 use crate::{BorderStyle, Color, Key};
 
-/// A piece of the interface, made from a [`View`], [`Text`], [`List`] or
-/// [`component`]. `None` and `()` show nothing but keep their place among
+/// A piece of the interface, made from a [`View`], [`Text`], [`Image`],
+/// [`List`] or [`component`]. `None` and `()` show nothing but keep their place among
 /// their siblings; a `Vec` stands for its members.
 pub struct Element {
     pub(super) key: Option<Key>,
@@ -29,6 +30,7 @@ pub(super) enum Content {
     Fragment(Vec<Element>),
     View(Box<View>),
     Text(Text),
+    Image(Image),
     List(Rc<List>),
     Component(Rc<dyn Component>),
 }
@@ -54,6 +56,12 @@ impl From<()> for Element {
 impl From<Text> for Element {
     fn from(text: Text) -> Self {
         Self::new(Content::Text(text))
+    }
+}
+
+impl From<Image> for Element {
+    fn from(image: Image) -> Self {
+        Self::new(Content::Image(image))
     }
 }
 

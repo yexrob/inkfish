@@ -1,7 +1,8 @@
 //! Draws the visible part of the tree into cells.
 
-use super::cell::{Buffer, Pool, Rect};
+use super::cell::{Buffer, Pool, Rect, Tile};
 use super::element::Look;
+use super::image::{Image, Shown};
 use super::list::Mark;
 use super::style::Style;
 use super::text::clusters;
@@ -19,6 +20,8 @@ pub(super) struct Painter<'a> {
     pub(super) buffer: &'a mut Buffer,
     pub(super) targets: Vec<Target>,
     pub(super) cursor: Option<(usize, usize)>,
+    /// What is drawn goes to the terminal's history and stays there.
+    pub(super) for_history: bool,
 }
 
 impl<'a> Painter<'a> {
@@ -29,6 +32,7 @@ impl<'a> Painter<'a> {
             buffer,
             targets: Vec::new(),
             cursor: None,
+            for_history: false,
         }
     }
 
@@ -78,6 +82,10 @@ impl<'a> Painter<'a> {
                 }
             }
             Kind::Text(_) if !seen.is_empty() => self.text(id, rect, seen, marks),
+            Kind::Image(image) if !seen.is_empty() => {
+                let image = image.clone();
+                self.image(&image, rect, seen);
+            }
             Kind::List(_) if !seen.is_empty() => {
                 self.targets.push(Target {
                     rect: seen,
@@ -137,6 +145,68 @@ impl<'a> Painter<'a> {
             let brush = self.pool.brush(style);
             let text = c.encode_utf8(&mut [0; 4]).to_owned();
             self.buffer.put((x, y), 1, &text, brush, self.pool);
+        }
+    }
+
+    fn image(&mut self, image: &Image, rect: Rect, clip: Rect) {
+        let area = (rect.width(), rect.height());
+        let shown = self
+            .tree
+            .store
+            .gallery
+            .borrow_mut()
+            .show(image, area, self.for_history);
+        match shown {
+            Shown::Blank => {}
+            Shown::Words => self.line(image.description(), &Style::new().dim(), rect, clip),
+            Shown::Pixels {
+                color,
+                mark,
+                columns,
+                rows,
+            } => {
+                let brush = self.pool.brush(&Style::new().fg(color));
+                for row in 0..rows {
+                    for column in 0..columns {
+                        let at = (rect.x0 + i32::from(column), rect.y0 + i32::from(row));
+                        if clip.contains(at.0, at.1) {
+                            let tile = Tile { column, row, mark };
+                            self.buffer.put_tile(at, tile, brush);
+                        }
+                    }
+                }
+            }
+            Shown::Blocks(blocks) => {
+                for (y, row) in (rect.y0..).zip(blocks.rows()) {
+                    for (x, cell) in (rect.x0..).zip(row) {
+                        let (glyph, style) = match *cell {
+                            [Some(upper), Some(lower)] => ('▀', Style::new().fg(upper).bg(lower)),
+                            [Some(upper), None] => ('▀', Style::new().fg(upper)),
+                            [None, Some(lower)] => ('▄', Style::new().fg(lower)),
+                            [None, None] => continue,
+                        };
+                        self.glyph((x, y), glyph, &style, clip);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Draws text on one row, cut off at the end of `rect`.
+    fn line(&mut self, text: &str, style: &Style, rect: Rect, clip: Rect) {
+        let brush = self.pool.brush(style);
+        let mut x = rect.x0;
+        for cluster in clusters(text, 0..text.len()) {
+            let end = x + cluster.width_at(0) as i32;
+            if end > clip.x1 {
+                break;
+            }
+            if end > x && x >= clip.x0 && rect.y0 >= clip.y0 {
+                let at = (x, rect.y0);
+                self.buffer
+                    .put(at, (end - x) as usize, cluster.text, brush, self.pool);
+            }
+            x = end;
         }
     }
 

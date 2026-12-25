@@ -3,11 +3,14 @@
 use std::collections::HashMap;
 use std::rc::Rc;
 
+use super::image::DIACRITICS;
 use super::style::{Attrs, Style};
 use crate::{Color, ColorLevel};
 
 /// Set on glyphs that index [`Pool::graphemes`]; other glyphs are a `char`.
 const POOLED: u32 = 1 << 31;
+/// Set on glyphs that stand for a [`Tile`], in the bits below.
+const TILE: u32 = 1 << 30;
 /// The columns of a wide glyph after its first.
 const CONTINUATION: u32 = 0;
 
@@ -67,6 +70,35 @@ impl Cell {
 
     fn same_style(self, other: Self) -> bool {
         (self.fg, self.bg, self.attrs, self.link) == (other.fg, other.bg, other.attrs, other.link)
+    }
+}
+
+/// The part of a picture that a cell shows. The picture's number is in the
+/// color of the cell, but for its highest byte, `mark`.
+#[derive(Clone, Copy)]
+pub(super) struct Tile {
+    pub(super) column: u16,
+    pub(super) row: u16,
+    pub(super) mark: u8,
+}
+
+impl Tile {
+    /// Nine bits number any column or row that has a mark.
+    fn glyph(self) -> u32 {
+        TILE | u32::from(self.mark) << 18 | u32::from(self.row) << 9 | u32::from(self.column)
+    }
+
+    /// The placeholder of the kitty graphics protocol.
+    fn write(glyph: u32, output: &mut Vec<u8>) {
+        let (column, row, mark) = (glyph & 0x1ff, glyph >> 9 & 0x1ff, glyph >> 18 & 0xff);
+        let number = |value: u32| DIACRITICS[value as usize % DIACRITICS.len()];
+        let mut push = |c: char| output.extend_from_slice(c.encode_utf8(&mut [0; 4]).as_bytes());
+        push('\u{10eeee}');
+        push(number(row));
+        push(number(column));
+        if mark > 0 {
+            push(number(mark));
+        }
     }
 }
 
@@ -170,6 +202,8 @@ impl Pool {
         if cell.glyph & POOLED != 0 {
             let grapheme = &self.graphemes.values[(cell.glyph & !POOLED) as usize];
             output.extend_from_slice(grapheme.as_bytes());
+        } else if cell.glyph & TILE != 0 {
+            Tile::write(cell.glyph, output);
         } else {
             let c = char::from_u32(cell.glyph).unwrap_or(' ');
             output.extend_from_slice(c.encode_utf8(&mut [0; 4]).as_bytes());
@@ -336,17 +370,22 @@ impl Buffer {
         brush: Brush,
         pool: &mut Pool,
     ) {
+        self.write((x, y), width, pool.glyph(grapheme), brush);
+    }
+
+    /// Shows a part of a picture in the cell at a place inside the grid.
+    pub(super) fn put_tile(&mut self, at: (i32, i32), tile: Tile, brush: Brush) {
+        self.write(at, 1, tile.glyph(), brush);
+    }
+
+    fn write(&mut self, (x, y): (i32, i32), width: usize, glyph: u32, brush: Brush) {
         let start = y as usize * self.width + x as usize;
         self.split(start, y);
         self.split(start + width, y);
         let covered = &mut self.cells[start..start + width];
         for (index, cell) in covered.iter_mut().enumerate() {
             *cell = Cell {
-                glyph: if index == 0 {
-                    pool.glyph(grapheme)
-                } else {
-                    CONTINUATION
-                },
+                glyph: if index == 0 { glyph } else { CONTINUATION },
                 fg: brush.fg,
                 bg: brush.bg.unwrap_or(cell.bg),
                 attrs: brush.attrs,
@@ -412,6 +451,19 @@ mod tests {
         let mut bytes = Vec::new();
         pool.serialize(buffer.rows().next().unwrap(), ColorLevel::None, &mut bytes);
         assert_eq!(String::from_utf8(bytes).unwrap(), "\x1b[0;1ma\x1b[0m ");
+    }
+
+    #[test]
+    fn a_tile_names_its_row_and_column() {
+        let (mut buffer, mut pool) = (Buffer::new(2, 1), Pool::default());
+        let brush = pool.brush(&Style::new().fg(Color::Rgb(0, 1, 2)));
+        let tile = |column, row, mark| Tile { column, row, mark };
+        buffer.put_tile((0, 0), tile(1, 0, 0), brush);
+        buffer.put_tile((1, 0), tile(296, 296, 3), brush);
+        assert_eq!(
+            pool.plain(buffer.rows().next().unwrap()),
+            "\u{10eeee}\u{305}\u{30d}\u{10eeee}\u{1d244}\u{1d244}\u{310}"
+        );
     }
 
     #[test]

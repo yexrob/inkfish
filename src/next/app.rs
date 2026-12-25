@@ -119,6 +119,7 @@ impl App {
         let size = known_size(&*terminal);
         let store = Store::new(options.mode, size);
         terminal.set_raw_mode(true);
+        store.gallery.borrow_mut().configure(&*terminal, level);
         let mut app = Self {
             tree: Tree::new(store.clone(), root),
             store,
@@ -158,7 +159,8 @@ impl App {
     /// Hands out what is to run while the app is off the terminal, which it
     /// is until [`Self::resume`].
     pub(crate) fn take_suspension(&mut self) -> Option<Box<dyn FnOnce() + Send>> {
-        if self.store.queue.has_exit() {
+        // An answer of the terminal would go to whoever has it then.
+        if self.store.queue.has_exit() || self.answer_due().is_some() {
             return None;
         }
         let callback = self.store.queue.take_suspension()?;
@@ -171,10 +173,13 @@ impl App {
     pub(crate) fn input(&mut self, bytes: &[u8], now: Duration) {
         for event in self.parser.push(bytes) {
             match event {
+                InputEvent::Text(text) if self.is_answer(&text) => {}
                 InputEvent::Text(text) => self.key_bytes(&text),
                 InputEvent::Paste(text) => self.paste(&text),
                 InputEvent::Mouse(event) => self.mouse(event, now),
-                InputEvent::StringSequence(_) => {}
+                InputEvent::StringSequence(text) => {
+                    self.is_answer(&text);
+                }
             }
             // The next event meets what this one changed.
             self.tree.commit();
@@ -183,6 +188,15 @@ impl App {
             .parser
             .has_pending_escape()
             .then_some(now + ESCAPE_DELAY);
+    }
+
+    /// Takes note of what the terminal answers to [`Self::ask`].
+    fn is_answer(&self, text: &str) -> bool {
+        let is_answer = self.store.gallery.borrow_mut().answer(text);
+        if is_answer {
+            self.store.mark_stale();
+        }
+        is_answer
     }
 
     fn key_bytes(&mut self, bytes: &str) {
@@ -436,6 +450,10 @@ impl App {
         if changed {
             self.store.screen_changed();
         }
+        let mut gallery = self.store.gallery.borrow_mut();
+        if gallery.measure_cells(&*self.terminal) {
+            self.store.mark_stale();
+        }
         changed
     }
 
@@ -461,8 +479,9 @@ impl App {
         }
         self.store.queue.drain();
         self.tree.commit();
+        self.ask(now);
         if self.store.queue.has_exit() {
-            return Next::Exit;
+            return self.exit_due(now).map_or(Next::Exit, Next::At);
         }
         self.scroll_with_drag(now);
         self.copy_step();
@@ -478,6 +497,7 @@ impl App {
             self.frame();
             // Items mounted by the frame run their effects now.
             self.tree.commit();
+            self.ask(now);
         }
         let frame = self.frame_due(now);
         let mut work = self.store.queue.has_pending();
@@ -486,6 +506,7 @@ impl App {
             frame,
             work.then_some(now),
             self.escape_at,
+            self.answer_due(),
             self.press
                 .as_ref()
                 .and_then(|press| Some(press.drag_scroll.as_ref()?.due)),
@@ -496,9 +517,49 @@ impl App {
         .map_or(Next::Wait, Next::At)
     }
 
+    /// Asks the terminal how it can show pictures once there is one, and
+    /// stops waiting for its answers when they take too long.
+    fn ask(&mut self, now: Duration) {
+        let mut gallery = self.store.gallery.borrow_mut();
+        if gallery.answer_due().is_some_and(|due| due <= now) {
+            gallery.stop_asking();
+            self.store.mark_stale();
+        }
+        let questions = gallery.ask(now).filter(|_| !self.suspended);
+        drop(gallery);
+        if let Some(questions) = questions {
+            self.write(questions);
+        }
+    }
+
+    fn answer_due(&self) -> Option<Duration> {
+        self.store.gallery.borrow().answer_due()
+    }
+
+    /// Until when to stay although the app is to exit: what the terminal
+    /// answers would end up in the shell, and the last frame depends on it.
+    fn exit_due(&mut self, now: Duration) -> Option<Duration> {
+        if self.suspended || !self.store.gallery.borrow().is_undecided() {
+            return None;
+        }
+        if self.store.has_work() {
+            // List items, and pictures in them, only exist once drawn.
+            self.frame();
+            self.tree.commit();
+            self.ask(now);
+        }
+        self.answer_due()
+    }
+
+    /// Whether pictures are being decoded.
+    pub(crate) fn is_decoding(&self) -> bool {
+        self.store.gallery.borrow().is_busy()
+    }
+
     // Frames
 
     fn frame(&mut self) {
+        self.store.gallery.borrow_mut().start_frame();
         let mut bytes = Vec::new();
         self.fit(&mut bytes);
         if self.pool.trim() {
@@ -522,8 +583,11 @@ impl App {
     fn settle(&mut self, mut layout: impl FnMut(&mut Self)) {
         for _ in 0..4 {
             self.store.take_stale();
+            if self.store.gallery.borrow_mut().take_needs_layout() {
+                self.tree.outdate_images();
+            }
             layout(self);
-            if !self.store.has_dirty() {
+            if !self.store.has_dirty() && !self.store.gallery.borrow().needs_layout() {
                 break;
             }
             self.tree.commit();
@@ -546,10 +610,19 @@ impl App {
 
     fn frame_inline(&mut self, last: bool, bytes: &mut Vec<u8>) {
         let (columns, rows) = self.size();
+        let limit = self.options.history_rows;
         let mut height = 0;
         self.settle(|app| {
-            app.each_list(|list, tree, id| list.show_live(tree, id));
-            height = app.tree.layout(app.tree.root, columns, None) as usize;
+            let mut show_live = |app: &mut Self| {
+                app.each_list(|list, tree, id| list.show_live(tree, id));
+                height = app.tree.layout(app.tree.root, columns, None) as usize;
+            };
+            show_live(app);
+            let mut others = false;
+            app.each_list(|list, tree, id| others |= list.find_final(tree, id, limit));
+            if others {
+                show_live(app);
+            }
             let mut moved = false;
             app.each_list(|list, tree, _| moved |= list.hide_sealed(tree));
             if moved {
@@ -558,9 +631,8 @@ impl App {
         });
         let mut history = Vec::new();
         let mut pool = std::mem::take(&mut self.pool);
-        let limit = self.options.history_rows;
         self.each_list(|list, tree, id| {
-            history.extend(list.draw_final(tree, id, &mut pool, columns, limit));
+            history.extend(list.draw_final(tree, id, &mut pool, columns));
         });
         self.pool = pool;
         // Rows above the screen could not be erased again, so they wait until
@@ -616,7 +688,8 @@ impl App {
                 self.output.resize(previous, self.size(), bytes);
             }
             Mode::Fullscreen => {
-                bytes.extend_from_slice(b"\x1b[0m\x1b[2J\x1b[H");
+                // Some terminals drop pictures on ED 2, but not on ED 0.
+                bytes.extend_from_slice(b"\x1b[0m\x1b[H\x1b[J");
                 self.output.forget();
             }
         }
@@ -627,6 +700,7 @@ impl App {
         if self.mode == mode {
             return;
         }
+        self.store.gallery.borrow_mut().leave_screen(bytes);
         match mode {
             Mode::Fullscreen => {
                 self.output.clear(bytes);
@@ -650,11 +724,18 @@ impl App {
         self.tree.set_mode(mode);
     }
 
-    fn present(&mut self, mut bytes: Vec<u8>) {
+    fn present(&mut self, bytes: Vec<u8>) {
+        let mut gallery = self.store.gallery.borrow_mut();
+        let mut output = gallery.take_outbox();
         if !bytes.is_empty() {
-            bytes.splice(..0, b"\x1b[?2026h".iter().copied());
-            bytes.extend_from_slice(b"\x1b[?2026l");
-            self.write(bytes);
+            output.extend_from_slice(b"\x1b[?2026h");
+            output.extend(bytes);
+            output.extend_from_slice(b"\x1b[?2026l");
+        }
+        gallery.end_frame(&mut output);
+        drop(gallery);
+        if !output.is_empty() {
+            self.write(output);
         }
     }
 
@@ -687,6 +768,7 @@ impl App {
         self.read_size();
         self.fit(&mut bytes);
         self.output.clear(&mut bytes);
+        self.store.gallery.borrow_mut().suspend(&mut bytes);
         self.restore(&mut bytes);
         self.terminal.write(&bytes, &[]);
         self.terminal.set_raw_mode(false);
@@ -719,6 +801,13 @@ impl App {
         self.store.queue.close();
         if !self.suspended {
             let mut bytes = Vec::new();
+            let mut gallery = self.store.gallery.borrow_mut();
+            gallery.start_frame();
+            if self.options.mode == Mode::Fullscreen {
+                gallery.leave_screen(&mut bytes);
+            }
+            gallery.is_last_frame();
+            drop(gallery);
             if self.options.mode == Mode::Inline {
                 self.store.screen.set_mode(Mode::Inline);
                 self.read_size();
@@ -764,7 +853,7 @@ fn known_size(terminal: &dyn Terminal) -> (u16, u16) {
     (known(columns, 80), known(rows, 24))
 }
 
-fn base64(input: &[u8], output: &mut Vec<u8>) {
+pub(super) fn base64(input: &[u8], output: &mut Vec<u8>) {
     const DIGITS: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     for chunk in input.chunks(3) {
         let bits = chunk

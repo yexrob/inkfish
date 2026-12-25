@@ -182,6 +182,8 @@ pub struct TestTerminal {
     stdin_tty: bool,
     raw_mode_calls: Rc<RefCell<Vec<bool>>>,
     stop_process_calls: Rc<Cell<usize>>,
+    cell_pixels: Rc<Cell<Option<(u16, u16)>>>,
+    tmux: bool,
 }
 
 impl TestTerminal {
@@ -195,7 +197,22 @@ impl TestTerminal {
             stdin_tty: true,
             raw_mode_calls: Rc::default(),
             stop_process_calls: Rc::default(),
+            cell_pixels: Rc::default(),
+            tmux: false,
         }
+    }
+
+    /// Sets the width and height of a cell in pixels, unknown by default.
+    /// Clones share it.
+    pub fn with_cell_pixels(self, width: u16, height: u16) -> Self {
+        self.cell_pixels.set(Some((width, height)));
+        self
+    }
+
+    /// Runs inside tmux.
+    pub fn with_tmux(mut self) -> Self {
+        self.tmux = true;
+        self
     }
 
     /// Selects whether stdin is a TTY; the default is true.
@@ -274,6 +291,14 @@ impl Terminal for TestTerminal {
 
     fn stdin_is_tty(&self) -> bool {
         self.stdin_tty
+    }
+
+    fn cell_pixels(&self) -> Option<(u16, u16)> {
+        self.cell_pixels.get()
+    }
+
+    fn tmux(&self) -> bool {
+        self.tmux
     }
 
     fn set_raw_mode(&mut self, enabled: bool) {

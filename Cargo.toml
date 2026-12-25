@@ -25,8 +25,11 @@ tokio = ["dep:tokio"]
 macros = ["dep:ink-rs-macros"]
 # The next core, under construction; see docs/next.md. Not covered by semver.
 next = []
+# Pictures in the next core, from PNG, JPEG, WebP and GIF.
+image = ["dep:image"]
 
 [dependencies]
+image = { version = "0.25", optional = true, default-features = false, features = ["png", "jpeg", "gif", "webp"] }
 ink-rs-macros = { path = "macros", version = "0.1.1", optional = true }
 tokio = { version = "1.54", optional = true, default-features = false, features = ["rt", "sync", "time"] }
 taffy = { version = "0.15", default-features = false, features = ["std", "taffy_tree", "flexbox"] }
@@ -184,6 +187,10 @@ required-features = ["next"]
 name = "examples_pty"
 harness = false
 required-features = ["macros"]
+
+[[test]]
+name = "next_image"
+required-features = ["next", "image"]
 
 [[test]]
 name = "next"

@@ -1,7 +1,11 @@
 use crate::ColorLevel;
 
+/// Whether the terminal may be asked for kitty graphics. WezTerm and Konsole
+/// have them without placeholders, and Terminal prints the question.
 pub(super) fn graphics_allowed(env: impl Fn(&str) -> Option<String>) -> bool {
-    env("TERM_PROGRAM").as_deref() != Some("WezTerm") && env("KONSOLE_VERSION").is_none()
+    let program = env("TERM_PROGRAM");
+    !matches!(program.as_deref(), Some("WezTerm" | "Apple_Terminal"))
+        && env("KONSOLE_VERSION").is_none()
 }
 
 pub(super) fn in_ci(env: impl Fn(&str) -> Option<String>) -> bool {

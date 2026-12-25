@@ -27,13 +27,15 @@ enum End {
 pub fn run(root: impl Into<Element>, options: Options) -> ExitResult {
     let (sender, receiver) = mpsc::channel();
     let sender = Arc::new(sender);
-    let terminal = ProcessTerminal::new(sender.clone());
+    let mut terminal = ProcessTerminal::new(sender.clone());
     if !(terminal.is_tty() && terminal.stdin_is_tty()) {
         let error = io::Error::new(io::ErrorKind::Unsupported, "not a terminal");
         return Err(error.into());
     }
     let env = |key: &str| std::env::var_os(key).map(|value| value.to_string_lossy().into_owned());
     let level = color_level(env);
+    terminal.tmux = env("TMUX").is_some();
+    terminal.graphics_allowed = environment::graphics_allowed(env);
     let mut registration = terminal.register(sender.clone());
     let mut app = App::new(root.into(), Box::new(terminal), level, options);
     app.queue().set_wake(sender);

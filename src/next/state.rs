@@ -9,6 +9,7 @@ use std::rc::{Rc, Weak};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use super::image::Gallery;
 use super::screen::{Mode, ScreenState};
 use super::track::{Readers, Watched};
 use super::tree::NodeId;
@@ -31,6 +32,7 @@ pub(super) struct Store {
     pub(super) readers: Readers,
     pub(super) screen: ScreenState,
     pub(super) queue: Arc<UpdateQueue>,
+    pub(super) gallery: RefCell<Gallery>,
 }
 
 struct Slot {
@@ -40,15 +42,18 @@ struct Slot {
 
 impl Store {
     pub(super) fn new(mode: Mode, size: (u16, u16)) -> Rc<Self> {
+        let id = NEXT_STORE.fetch_add(1, Ordering::Relaxed);
+        let queue: Arc<UpdateQueue> = Arc::default();
         let store = Rc::new(Self {
-            id: NEXT_STORE.fetch_add(1, Ordering::Relaxed),
+            id,
             slots: RefCell::default(),
             free: RefCell::default(),
             dirty: RefCell::default(),
             stale: Cell::new(true),
             readers: Readers::default(),
             screen: ScreenState::new(mode, size),
-            queue: Arc::default(),
+            gallery: RefCell::new(Gallery::new(id, queue.clone())),
+            queue,
         });
         STORES.with(|stores| stores.borrow_mut().insert(store.id, Rc::downgrade(&store)));
         store

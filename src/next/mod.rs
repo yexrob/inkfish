@@ -6,6 +6,9 @@ mod element;
 mod event;
 mod feed;
 mod hooks;
+// Without the codecs no picture can be made, so nothing here is reached.
+#[cfg_attr(not(feature = "image"), allow(dead_code))]
+mod image;
 mod list;
 mod paint;
 mod screen;
@@ -25,6 +28,8 @@ pub use element::{Align, Element, Inset, Justify, View, component};
 pub use event::{Code, Handled, KeyPress};
 pub use feed::{Feed, ItemId};
 pub use hooks::Scope;
+#[cfg(feature = "image")]
+pub use image::{Image, Picture, PictureError};
 pub use list::{List, ListHandle, ListInfo, SelectionStage};
 pub use screen::{Mode, Screen};
 pub use search::SearchInfo;

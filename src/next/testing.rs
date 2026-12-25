@@ -19,12 +19,18 @@ impl Harness {
     /// Starts an app and draws its first frame.
     pub fn new(columns: u16, rows: u16, options: Options, root: impl Into<Element>) -> Self {
         let terminal = TestTerminal::new(columns, rows);
-        let app = App::new(
-            root.into(),
-            Box::new(terminal.clone()),
-            ColorLevel::TrueColor,
-            options,
-        );
+        Self::on(terminal, ColorLevel::TrueColor, options, root)
+    }
+
+    /// Starts an app on this terminal, which shows so many colors, and draws
+    /// its first frame.
+    pub fn on(
+        terminal: TestTerminal,
+        level: ColorLevel,
+        options: Options,
+        root: impl Into<Element>,
+    ) -> Self {
+        let app = App::new(root.into(), Box::new(terminal.clone()), level, options);
         let mut harness = Self {
             app,
             terminal,
@@ -61,6 +67,15 @@ impl Harness {
         }
         self.now = end;
         self.app.step(self.now);
+    }
+
+    /// Waits until the pictures on the screen are decoded, which takes real
+    /// time, and draws them.
+    pub fn wait_for_pictures(&mut self) {
+        while self.app.is_decoding() {
+            std::thread::sleep(Duration::from_millis(1));
+            self.advance(Duration::from_millis(20));
+        }
     }
 
     /// The rows of the last frame, without styles.

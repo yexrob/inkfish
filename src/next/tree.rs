@@ -13,6 +13,7 @@ use taffy::prelude::{
 use super::cell::Rect;
 use super::element::{Component, Content, Element, Look, View};
 use super::hooks::{Hook, Scope};
+use super::image::Image;
 use super::list::ListNode;
 use super::screen::Mode;
 use super::state::Store;
@@ -46,6 +47,7 @@ pub(super) enum Kind {
     Fragment,
     View(Look),
     Text(TextNode),
+    Image(Image),
     /// Taken out while the list works on the tree.
     List(Option<Box<ListNode>>),
     Component(ComponentNode),
@@ -220,6 +222,46 @@ impl Tree {
         changed
     }
 
+    /// Has a leaf measured again.
+    fn outdate_layout(&mut self, id: NodeId) {
+        let layout = self.node(id).layout.expect("a leaf has a layout node");
+        self.taffy.mark_dirty(layout).expect("known node");
+    }
+
+    /// Has all images measured again: the size of a cell, or how they are
+    /// shown, is another one than before.
+    pub(super) fn outdate_images(&mut self) {
+        let is_image = |node: &Node| matches!(node.kind, Kind::Image(_));
+        for slot in &self.nodes {
+            if let Some(layout) = slot.node.as_ref().filter(|node| is_image(node)) {
+                let layout = layout.layout.expect("a leaf has a layout node");
+                self.taffy.mark_dirty(layout).expect("known node");
+            }
+        }
+    }
+
+    /// Whether every image of a laid out item that starts above row `rows` of
+    /// it can be drawn. Starts on those that cannot.
+    pub(super) fn prepare_images(&self, item: NodeId, rows: i32) -> bool {
+        let mut ready = true;
+        for &child in &self.node(item).children {
+            let node = self.node(child);
+            let rect = node.layout.map(|_| self.rect(child));
+            let rows = rows - rect.map_or(0, |rect| rect.y0);
+            if rows <= 0 {
+                continue;
+            }
+            ready &= match (&node.kind, rect) {
+                (Kind::Image(image), Some(rect)) => {
+                    let area = (rect.width(), rect.height());
+                    self.store.gallery.borrow_mut().prepare(image, area)
+                }
+                _ => self.prepare_images(child, rows),
+            };
+        }
+        ready
+    }
+
     /// A column that holds one element and is laid out on its own.
     fn mount_root(
         &mut self,
@@ -282,6 +324,11 @@ impl Tree {
                 });
                 self.new_layout(id, style);
             }
+            Content::Image(image) => {
+                self.node_mut(id).kind = Kind::Image(image);
+                self.new_layout(id, Image::style());
+                self.store.gallery.borrow_mut().is_needed();
+            }
             Content::List(list) => {
                 let style = list_style(self.mode, list.gap);
                 self.node_mut(id).kind = Kind::List(Some(Box::new(ListNode::new(list))));
@@ -306,6 +353,7 @@ impl Tree {
             | (Kind::Fragment, Content::Fragment(_))
             | (Kind::View(_), Content::View(_))
             | (Kind::Text(_), Content::Text(_))
+            | (Kind::Image(_), Content::Image(_))
             | (Kind::List(_), Content::List(_)) => true,
             (Kind::Component(node), Content::Component(component)) => {
                 node.component.identity() == component.identity()
@@ -331,8 +379,15 @@ impl Tree {
                 node.text = text;
                 if !same {
                     node.shape = Shape::default();
-                    let layout = self.node(id).layout.expect("a text has a layout node");
-                    self.taffy.mark_dirty(layout).expect("known node");
+                    self.outdate_layout(id);
+                }
+            }
+            Content::Image(image) => {
+                let kind = &mut self.node_mut(id).kind;
+                let same = matches!(kind, Kind::Image(old) if old.same_shape(&image));
+                *kind = Kind::Image(image);
+                if !same {
+                    self.outdate_layout(id);
                 }
             }
             Content::List(list) => {
@@ -553,6 +608,7 @@ impl Tree {
             }),
         };
         let nodes = &mut self.nodes;
+        let gallery = self.store.gallery.borrow();
         self.taffy
             .compute_layout_with_measure(layout, available, |inputs, _, id, style| {
                 let node = id.and_then(|id| nodes[id.index as usize].node.as_mut());
@@ -562,11 +618,13 @@ impl Tree {
                     |_, _| 0.0,
                     |known, available| match node.map(|node| &mut node.kind) {
                         Some(Kind::Text(text)) => text.measure(known, available),
+                        Some(Kind::Image(image)) => image.measure(known, available, &gallery),
                         _ => known.unwrap_or(Size::ZERO),
                     },
                 )
             })
             .expect("known node");
+        drop(gallery);
         self.rect(root).height()
     }
 
@@ -779,7 +837,7 @@ impl TextNode {
 /// Its components render once, without effects.
 pub(super) fn loose_texts(store: &Rc<Store>, element: Element, output: &mut Vec<Text>) {
     match element.content {
-        Content::Empty | Content::List(_) => {}
+        Content::Empty | Content::Image(_) | Content::List(_) => {}
         Content::Text(text) => {
             if text.is_selectable() {
                 output.push(text);
