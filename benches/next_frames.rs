@@ -6,12 +6,13 @@
 //! ```
 
 #[allow(dead_code)]
-#[path = "../examples/next-chat/app.rs"]
-mod app;
-#[path = "../examples/next-chat/field.rs"]
-mod field;
-#[path = "../examples/next-chat/markdown.rs"]
-mod markdown;
+#[path = "../examples/next-chat/assistant.rs"]
+mod assistant;
+#[allow(dead_code)]
+#[path = "../examples/next-chat/chat.rs"]
+mod chat;
+#[path = "../examples/next-chat/composer.rs"]
+mod composer;
 #[allow(dead_code)]
 #[path = "../examples/next-chat/script.rs"]
 mod script;
@@ -20,10 +21,11 @@ use std::cell::Cell;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use app::Entry;
+use chat::Entry;
 use ink_rs::next::testing::Harness;
-use ink_rs::next::{Element, Feed, List, ListHandle, Mode, Options, Scope, View, component};
-use markdown::Document;
+use ink_rs::next::{
+    Element, Feed, List, ListHandle, Markdown, Mode, Options, Scope, View, component,
+};
 
 const LINES: usize = 100_000;
 /// Fewer than there are screens to scroll through.
@@ -44,7 +46,7 @@ fn root(cx: &mut Scope, out: &Out) -> Element {
     let feed = cx.use_feed(conversation);
     let list = cx.use_list();
     out.0.set(Some((feed, list)));
-    let list = List::new(feed, app::entry)
+    let list = List::new(feed, chat::entry)
         .gap(1)
         .scrollbar(true)
         .handle(list);
@@ -135,12 +137,12 @@ fn main() {
     harness.advance(Duration::from_millis(17));
     let text = "The width comes from the *grapheme*, not from `chars`. 汉字 take two. ";
     let chars: Vec<char> = text.chars().collect();
-    let mut open = feed.push(Entry::Answer(Document::default()));
+    let mut open = feed.push(Entry::Answer(Markdown::new()));
     let write = |frame: usize| {
         // A paragraph of 400 chunks, then the next one.
         if frame % 400 == 399 {
             feed.seal(open);
-            open = feed.push(Entry::Answer(Document::default()));
+            open = feed.push(Entry::Answer(Markdown::new()));
         }
         let chunk: String = chars
             .iter()

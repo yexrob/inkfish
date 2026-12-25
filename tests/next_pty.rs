@@ -1,12 +1,12 @@
 //! The next core on a real terminal device, with the chat example as the app.
 //! One executable serves as harness and fixture so Cargo builds both together.
 
-#[path = "../examples/next-chat/app.rs"]
-mod app;
-#[path = "../examples/next-chat/field.rs"]
-mod field;
-#[path = "../examples/next-chat/markdown.rs"]
-mod markdown;
+#[path = "../examples/next-chat/assistant.rs"]
+mod assistant;
+#[path = "../examples/next-chat/chat.rs"]
+mod chat;
+#[path = "../examples/next-chat/composer.rs"]
+mod composer;
 #[path = "../examples/next-chat/script.rs"]
 mod script;
 #[path = "common/pty.rs"]
@@ -30,8 +30,8 @@ struct Case {
 const CASES: &[Case] = &[
     Case {
         name: "a conversation moves between the screens and stays in the history",
-        app: chat,
-        check: check_chat,
+        app: conversation,
+        check: check_conversation,
     },
     #[cfg(unix)]
     Case {
@@ -100,16 +100,18 @@ impl Terminal {
     }
 }
 
-fn chat() -> Result {
-    let root = component(app::chat, 0);
+fn conversation() -> Result {
+    let root = component(chat::chat, 0);
     run(root, Options::default())?;
     Ok(())
 }
 
-fn check_chat(terminal: &mut Terminal) -> Result {
+fn check_conversation(terminal: &mut Terminal) -> Result {
     terminal.see_text("Ask anything")?;
     // Later turns get the short answer, but the first one runs a command.
     terminal.send("What broke?\r")?;
+    terminal.see_text("Run this command?")?;
+    terminal.send("1")?;
     terminal.see_text("$ cargo test")?;
     terminal.send("\x0f")?;
     terminal.see("the alternate screen", vt100::Screen::alternate_screen)?;
@@ -122,13 +124,17 @@ fn check_chat(terminal: &mut Terminal) -> Result {
     terminal.see_text("test layout::case_30")?;
     terminal.send("\x0f")?;
     terminal.see("the main screen", |screen| !screen.alternate_screen())?;
-    terminal.see_text("60 passed")?;
+    terminal.see_text("± src/reflow.rs")?;
+    terminal.see_text("What changed")?;
     terminal.send("Why?\r")?;
     terminal.see_text("one answer at a time")?;
     terminal.send("\x1b")?;
     terminal.see_text("Stopped")?;
     terminal.see_text("● ready")?;
-    terminal.send("\x03")?;
+    // What was not sent gives way to a command.
+    terminal.send("\x15/q")?;
+    terminal.see_text("leave the chat")?;
+    terminal.send("\r")?;
     let status = terminal.session.wait_exit()?;
     if !status.success() {
         return Err(format!("the app ended with {status:?}").into());
@@ -142,13 +148,15 @@ fn check_chat(terminal: &mut Terminal) -> Result {
         "$ cargo test",
         "case_00",
         "case_59",
+        "± src/reflow.rs",
+        "for grapheme in line.graphemes(true)",
     ] {
         let count = history.matches(text).count();
         if count != 1 {
             return Err(format!("{text:?} is {count} times in the history:\n{history}").into());
         }
     }
-    for text in ["**", "Why?", "● ready"] {
+    for text in ["**", "Why?", "Run this command?", "/quit", "● ready"] {
         if history.contains(text) {
             return Err(format!("{text:?} was left behind:\n{history}").into());
         }

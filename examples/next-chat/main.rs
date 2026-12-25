@@ -1,13 +1,13 @@
-//! A chat with a scripted assistant, in the terminal's own scrollback or
-//! fullscreen.
+//! A chat with a scripted assistant that runs commands and edits files, in
+//! the terminal's own scrollback or fullscreen.
 //!
 //! ```sh
-//! cargo run --release --example next-chat --features next -- --history 100000
+//! cargo run --release --example next-chat --features next,markdown,highlight -- --history 100000
 //! ```
 
-mod app;
-mod field;
-mod markdown;
+mod assistant;
+mod chat;
+mod composer;
 mod script;
 
 use ink_rs::next::{Mode, Options, component, run};
@@ -23,6 +23,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             _ => return Err(format!("unknown argument {arg}").into()),
         }
     }
-    run(component(app::chat, history), options)?;
+    run(component(chat::chat, history), options)?;
     Ok(())
 }

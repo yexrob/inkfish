@@ -2,12 +2,18 @@
 
 use unicode_segmentation::UnicodeSegmentation;
 
-use crate::app::Entry;
+use crate::chat::Entry;
 
 pub enum Event {
     Say(String),
+    /// Asks whether it may run a command.
+    Ask(String),
     Run(String),
     Output(String),
+    Edit {
+        file: &'static str,
+        patch: &'static str,
+    },
 }
 
 const PLAN: &str = "\
@@ -21,24 +27,40 @@ were already wrapped. Two things are wrong there.
 I'll run the tests first to have a baseline.
 ";
 
+const EDIT: &str = "\
+@@ -1,3 +1,4 @@
+ use std::ops::Range;
+ 
++use unicode_segmentation::UnicodeSegmentation;
+ use crate::width::text_width;
+@@ -41,3 +42,13 @@
+ fn rows(line: &str, columns: usize) -> usize {
+-    line.chars().count().div_ceil(columns).max(1)
++    let mut rows = 1;
++    let mut x = 0;
++    for grapheme in line.graphemes(true) {
++        let width = text_width(grapheme);
++        if x + width > columns {
++            rows += 1;
++            x = 0;
++        }
++        x += width;
++    }
++    rows
+ }
+";
+
 const FIX: &str = "\
 ## What changed
 
-The width now comes from the grapheme, not from the character count:
+The width now comes from the grapheme, not from the character count. Two \
+cases that used to fail:
 
 ```rust
-fn rows(line: &str, columns: usize) -> usize {
-    let mut rows = 1;
-    let mut x = 0;
-    for grapheme in line.graphemes(true) {
-        let width = text_width(grapheme);
-        if x + width > columns {
-            rows += 1;
-            x = 0;
-        }
-        x += width;
-    }
-    rows
+#[test]
+fn wide_characters_wrap() {
+    assert_eq!(rows(\"你好世界\", 6), 2); // was 1
+    assert_eq!(rows(\"👩‍💻 at work\", 10), 1); // was 2
 }
 ```
 
@@ -69,13 +91,16 @@ Try `ctrl+o` in the middle of an answer to move it to the other screen.
 /// Everything there is to say.
 pub const ANSWERS: [&str; 3] = [PLAN, FIX, SHORT];
 
+const TESTS: &str = "cargo test --workspace";
+
 /// What happens in a turn, each step after a pause in milliseconds.
 pub fn answer(turn: usize) -> Vec<(u64, Event)> {
     if turn % 2 == 1 {
         return say(SHORT);
     }
     let mut events = say(PLAN);
-    events.push((300, Event::Run("cargo test --workspace".into())));
+    events.push((300, Event::Ask(TESTS.into())));
+    events.push((100, Event::Run(TESTS.into())));
     let names = ["wraps_words", "keeps_marks", "cuts_wide_text", "resize"];
     events.extend((0..60).map(|n| {
         let name = names[n % names.len()];
@@ -84,6 +109,11 @@ pub fn answer(turn: usize) -> Vec<(u64, Event)> {
     }));
     let result = "\ntest result: ok. 60 passed; 0 failed";
     events.push((200, Event::Output(result.into())));
+    let edit = Event::Edit {
+        file: "src/reflow.rs",
+        patch: EDIT,
+    };
+    events.push((600, edit));
     events.extend(say(FIX));
     events
 }

@@ -55,7 +55,6 @@ windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Securit
 tokio = { version = "1.54", features = ["rt", "sync", "time", "macros", "test-util"] }
 portable-pty = "0.9"
 vt100 = "0.16"
-pulldown-cmark = { version = "0.13", default-features = false }
 
 [target.'cfg(unix)'.dev-dependencies]
 rustix = { version = "1", features = ["time"] }
@@ -110,7 +109,7 @@ required-features = ["macros"]
 
 [[example]]
 name = "next-chat"
-required-features = ["next"]
+required-features = ["next", "markdown", "highlight"]
 
 [[example]]
 name = "next-image"
@@ -183,7 +182,7 @@ required-features = ["macros"]
 [[bench]]
 name = "next_frames"
 harness = false
-required-features = ["next"]
+required-features = ["next", "markdown", "highlight"]
 
 [[test]]
 name = "next_tmux"
@@ -192,7 +191,7 @@ required-features = ["next"]
 [[test]]
 name = "next_pty"
 harness = false
-required-features = ["next"]
+required-features = ["next", "markdown", "highlight"]
 
 [[test]]
 name = "examples_pty"
