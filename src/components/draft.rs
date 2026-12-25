@@ -12,8 +12,10 @@ pub struct Draft {
     text: String,
     /// Between two characters as people see them.
     cursor: usize,
-    /// What a key cut last.
+    /// What was cut last, by one key or by several in a row.
     cut: String,
+    /// The last key cut something, so what the next one cuts goes with it.
+    cutting: bool,
     /// The column the cursor aims for while it moves up and down.
     column: Option<usize>,
 }
@@ -50,6 +52,23 @@ fn before(text: &str, offset: usize) -> usize {
     previous.ok().flatten().unwrap_or(0)
 }
 
+/// Skips spaces, then goes over one word or one run of symbols. `far` tells
+/// the far end of a piece.
+fn run_end<'a>(
+    pieces: impl Iterator<Item = (usize, &'a str)>,
+    far: impl Fn((usize, &'a str)) -> usize,
+) -> Option<usize> {
+    let is_space = |piece: &str| piece.chars().all(char::is_whitespace);
+    let is_word = |piece: &str| piece.chars().any(|c| c.is_alphanumeric() || c == '_');
+    let mut pieces = pieces.skip_while(|&(_, piece)| is_space(piece));
+    let first = pieces.next()?;
+    if is_word(first.1) {
+        return Some(far(first));
+    }
+    let symbols = pieces.take_while(|&(_, piece)| !is_space(piece) && !is_word(piece));
+    Some(far(symbols.last().unwrap_or(first)))
+}
+
 impl Draft {
     /// The text as it stands.
     pub fn text(&self) -> &str {
@@ -75,6 +94,7 @@ impl Draft {
         }
         self.cursor = ceil(&self.text, offset);
         self.column = None;
+        self.cutting = false;
     }
 
     /// Replaces the text and puts the cursor after it.
@@ -97,9 +117,12 @@ impl Draft {
         self.move_to(self.cursor + text.len());
     }
 
-    /// Edits the text as `key` says. `columns` is the width it breaks at when
-    /// it may have several lines. Returns whether the key was of any use.
-    pub(super) fn key(&mut self, key: &KeyPress, columns: Option<usize>) -> bool {
+    /// Edits the text as [`super::Input`] does when it gets `key`. Returns
+    /// whether the key was of any use.
+    ///
+    /// `columns` is the width the text breaks at when it may have several
+    /// lines, and `None` when it has only one.
+    pub fn key(&mut self, key: &KeyPress, columns: Option<usize>) -> bool {
         let cursor = self.cursor;
         let is = |patterns: &[&str]| patterns.iter().any(|pattern| key.is(pattern));
         if let Some(text) = key.text() {
@@ -159,23 +182,47 @@ impl Draft {
         removed
     }
 
+    /// Removes what is between the cursor and `other`, to be put back later.
     fn cut(&mut self, other: usize) {
+        let goes_on = self.cutting;
+        let is_before = other < self.cursor;
         let removed = self.delete(other);
-        if !removed.is_empty() {
+        self.cutting = goes_on || !removed.is_empty();
+        if removed.is_empty() {
+            return;
+        }
+        if !goes_on {
             self.cut = removed;
+        } else if is_before {
+            self.cut.insert_str(0, &removed);
+        } else {
+            self.cut.push_str(&removed);
         }
     }
 
+    /// Where the word or the run of symbols before the cursor begins. It is on
+    /// the same line, unless the cursor is at the beginning of one.
     fn word_start(&self) -> usize {
-        let mut words = self.text[..self.cursor].unicode_word_indices();
-        words.next_back().map_or(0, |(at, _)| at)
+        let line = self.line_start();
+        if line == self.cursor {
+            return before(&self.text, line);
+        }
+        let pieces = self.text[line..self.cursor].split_word_bound_indices();
+        let pieces = pieces.rev().map(|(at, piece)| (line + at, piece));
+        let start = run_end(pieces, |(at, _)| at);
+        start.unwrap_or(line)
     }
 
+    /// Where the word or the run of symbols after the cursor ends.
     fn word_end(&self) -> usize {
-        let mut words = self.text[self.cursor..].unicode_word_indices();
-        words
-            .next()
-            .map_or(self.text.len(), |(at, word)| self.cursor + at + word.len())
+        let line = self.line_end();
+        if line == self.cursor {
+            return after(&self.text, line);
+        }
+        let pieces = self.text[self.cursor..line].split_word_bound_indices();
+        let pieces = pieces.map(|(at, piece)| (self.cursor + at, piece));
+        let end = run_end(pieces, |(at, piece)| at + piece.len());
+        end.unwrap_or(line)
     }
 
     fn line_start(&self) -> usize {
@@ -265,11 +312,34 @@ mod tests {
 
     #[test]
     fn words_and_lines_have_ends() {
-        assert_eq!(press("alt+b", "one, two!|"), "one, |two!");
-        assert_eq!(press("alt+f", "one|, two!"), "one, two|!");
+        assert_eq!(press("alt+b", "one, two!|"), "one, two|!");
+        assert_eq!(press("alt+b alt+b", "one, two!|"), "one, |two!");
+        assert_eq!(press("alt+f", "one|, two!"), "one,| two!");
+        assert_eq!(press("alt+f", "one| two!"), "one two|!");
+        assert_eq!(press("alt+b", "one\n|two"), "one|\ntwo");
+        assert_eq!(press("alt+f", "one|\ntwo"), "one\n|two");
         assert_eq!(press("ctrl+left", "中文|"), "中|文");
         assert_eq!(press("home", "one\ntwo|\nthree"), "one\n|two\nthree");
         assert_eq!(press("end", "one\n|two\nthree"), "one\ntwo|\nthree");
+    }
+
+    #[test]
+    fn a_word_is_cut_without_what_is_beside_it() {
+        assert_eq!(press("ctrl+w", "ok 👍|"), "ok |");
+        assert_eq!(press("ctrl+w", "test -- --|"), "test -- |");
+        assert_eq!(press("ctrl+w", "one\n  |two"), "one\n|two");
+        assert_eq!(press("ctrl+w", "one\n|two"), "one|two");
+        assert_eq!(press("ctrl+w", "a::snake_case  |"), "a::|");
+        assert_eq!(press("alt+d", "|-- all"), "| all");
+        assert_eq!(press("ctrl+w alt+d", "|"), "|");
+    }
+
+    #[test]
+    fn cuts_in_a_row_are_put_back_as_one() {
+        assert_eq!(press("ctrl+w ctrl+w ctrl+y", "a b c|"), "a b c|");
+        assert_eq!(press("ctrl+w alt+d ctrl+y", "a b| c d"), "a b c| d");
+        assert_eq!(press("ctrl+w left ctrl+w ctrl+y", "a b c|"), "a b| ");
+        assert_eq!(press("ctrl+w ctrl+y ctrl+w ctrl+y", "a b|"), "a b|");
     }
 
     #[test]
