@@ -9,6 +9,9 @@ use crate::style::Style;
 use crate::text::clusters;
 use crate::tree::{Kind, NodeId, Tree};
 
+/// Marks the part that shows, in a column of its own.
+pub(crate) const SCROLLBAR: char = '┃';
+
 /// A region that takes mouse events, in paint order.
 pub(crate) struct Target {
     pub(crate) rect: Rect,
@@ -68,7 +71,7 @@ impl<'a> Painter<'a> {
                 if !seen.is_empty() {
                     self.view(id, &look, rect, seen);
                 }
-                let (clip, scroll) = if look.clip {
+                let (clip, (scroll, _)) = if look.clip {
                     let inside = self.tree.inside(id);
                     let inside = Rect {
                         x0: rect.x0 + inside.x0,
@@ -76,9 +79,18 @@ impl<'a> Painter<'a> {
                         x1: rect.x0 + inside.x1,
                         y1: rect.y0 + inside.y1,
                     };
-                    (seen.intersect(inside), self.tree.scroll_into_view(id))
+                    let content = self.tree.scroll_into_view(id);
+                    if look.scrollbar {
+                        let track = Rect {
+                            x0: inside.x1,
+                            x1: rect.x1,
+                            ..inside
+                        };
+                        self.scrollbar(track, content, seen);
+                    }
+                    (seen.intersect(inside), content)
                 } else {
-                    (clip, 0)
+                    (clip, (0, 0))
                 };
                 if !clip.is_empty() {
                     self.children(id, (rect.x0, rect.y0 - scroll), clip, marks);
@@ -96,6 +108,26 @@ impl<'a> Painter<'a> {
                 self.tree.put_list(id, list);
             }
             _ => {}
+        }
+    }
+
+    /// Draws which rows of the content of a clipped view show, unless all do.
+    fn scrollbar(&mut self, track: Rect, (scroll, rows): (i32, i32), seen: Rect) {
+        let height = track.height();
+        if rows <= height || height == 0 {
+            return;
+        }
+        let size = (height * height / rows).max(1);
+        let free = height - size;
+        let hidden = rows - height;
+        // At either end only when there is nothing more that way.
+        let top = match scroll {
+            0 => 0,
+            scroll if scroll == hidden => free,
+            scroll => (scroll * free / hidden).clamp(1.min(free), (free - 1).max(0)),
+        };
+        for y in track.y0 + top..track.y0 + top + size {
+            self.glyph((track.x0, y), SCROLLBAR, &Style::new().dim(), seen);
         }
     }
 
@@ -258,13 +290,17 @@ impl<'a> Painter<'a> {
         self.gutter(id, rect, clip);
         let inside = self.tree.text_mut(id).text.inside(rect);
         if let Some(editing) = self.tree.text_mut(id).text.edited() {
-            editing.columns.set(inside.width() as usize);
+            editing.pane.columns.set(inside.width() as usize);
             self.target(id, inside, clip);
         }
         let store = self.tree.store.clone();
         let node = self.tree.text_mut(id);
-        let rect = inside;
-        let lines = node.shape.at(&node.text, rect.width() as usize);
+        let columns = inside.width() as usize;
+        let lines = node.shape.at(&node.text, columns);
+        let rect = Rect {
+            x0: inside.x0 - node.text.scroll(lines, columns),
+            ..inside
+        };
         let content = node.text.content();
         let first = (clip.y0 - rect.y0) as usize;
         let last = ((clip.y1 - rect.y0) as usize).min(lines.rows.len());

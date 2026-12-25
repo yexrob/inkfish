@@ -11,7 +11,7 @@ use crate::Color;
 use crate::cell::{Buffer, Pool, Rect};
 use crate::element::{Element, Key};
 use crate::feed::{Feed, FeedSource, Source};
-use crate::paint::Painter;
+use crate::paint::{Painter, SCROLLBAR};
 use crate::screen::Mode;
 use crate::seal::Place;
 use crate::search::{Hit, Search, SearchInfo, Toward};
@@ -941,7 +941,7 @@ impl ListNode {
         };
         for y in top..top + size {
             let at = (rect.x1 - 1, rect.y0 + y);
-            painter.glyph(at, '┃', &Style::new().dim(), seen);
+            painter.glyph(at, SCROLLBAR, &Style::new().dim(), seen);
         }
     }
 

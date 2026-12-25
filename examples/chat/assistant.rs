@@ -70,7 +70,11 @@ impl Assistant {
             let _ = question.allow.send(());
         }
         self.question.set(None);
-        self.trusted.set(always);
+        if always {
+            self.trusted.set(true);
+            let note = "Commands run without asking from now on";
+            self.feed.push_sealed(Entry::Note(note));
+        }
     }
 
     /// Ends the turn early.
@@ -117,9 +121,10 @@ impl Assistant {
 
     fn ask(self, question: Question) {
         self.end_entry();
-        self.question.set(Some(question));
         if self.trusted.get() {
-            self.allow(true);
+            let _ = question.allow.send(());
+        } else {
+            self.question.set(Some(question));
         }
     }
 

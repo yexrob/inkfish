@@ -191,19 +191,22 @@ fn an_input_box_grows_with_its_text_and_scrolls() {
     );
     assert_eq!(terminal.row(0), "> Ask     !!");
     assert_eq!(cursor(&terminal), (2, 0));
-    // Seven columns, and one for the cursor.
-    terminal.input("abcdefg");
-    assert_eq!(terminal.row(0), "> abcdefg !!");
-    assert_eq!(cursor(&terminal), (9, 0));
-    terminal.input("h ij");
-    assert_eq!(terminal.rows()[..2], ["> abcdefg !!", "  h ij"]);
+    // Six columns, one for the cursor and one for the scrollbar.
+    terminal.input("abcdef");
+    assert_eq!(terminal.row(0), "> abcdef  !!");
+    assert_eq!(cursor(&terminal), (8, 0));
+    terminal.input("gh ij");
+    assert_eq!(terminal.rows()[..2], ["> abcdef  !!", "  gh ij"]);
     terminal.input("\x1b\rk\nl");
-    assert_eq!(terminal.rows()[..4], ["> h ij    !!", "  k", "  l", ""]);
+    assert_eq!(
+        terminal.rows()[..4],
+        ["> gh ij   !!", "  k      ┃", "  l      ┃", ""]
+    );
     assert_eq!(cursor(&terminal), (3, 2));
     for _ in 0..3 {
         terminal.input(UP);
     }
-    assert_eq!(terminal.rows()[..3], ["> abcdefg !!", "  h ij", "  k"]);
+    assert_eq!(terminal.rows()[..3], ["> abcdef ┃!!", "  gh ij  ┃", "  k"]);
     assert_eq!(cursor(&terminal), (3, 0));
     assert!(log.take().is_empty());
     // What the box has no use for reaches the view around it.
@@ -219,12 +222,38 @@ fn an_input_box_for_one_line_keeps_to_it() {
     let log = Log::default();
     let mut terminal = Terminal::new(12, 6, Mode::Inline, component(prompt, (log.clone(), None)));
     terminal.input("\x1b[200~one\rtwo three\x1b[201~");
-    assert_eq!(terminal.rows()[..2], ["> three   !!", ""]);
+    assert_eq!(terminal.rows()[..2], ["> o three !!", ""]);
+    assert_eq!(cursor(&terminal), (9, 0));
     log.draft()
         .with(|draft| assert_eq!(draft.text(), "one two three"));
     terminal.input(UP);
     terminal.input("\n");
     assert_eq!(log.take(), ["Up", "Text(\"j\")"]);
+    // It moves no further than it takes to show the cursor.
+    for _ in 0..7 {
+        terminal.input(LEFT);
+    }
+    assert_eq!(terminal.row(0), "> o three !!");
+    assert_eq!(cursor(&terminal), (2, 0));
+    terminal.input(LEFT);
+    assert_eq!(terminal.row(0), "> wo three!!");
+    assert_eq!(cursor(&terminal), (2, 0));
+    // What is deleted leaves no gap at the end.
+    terminal.input("\u{5}\u{7f}\u{7f}\u{7f}");
+    assert_eq!(terminal.row(0), ">  two th !!");
+}
+
+#[test]
+fn a_click_in_a_line_that_has_scrolled_goes_by_what_shows() {
+    let log = Log::default();
+    let root = component(prompt, (log.clone(), None));
+    let mut terminal = Terminal::new(12, 6, Mode::Fullscreen, root);
+    terminal.input("one two three");
+    assert_eq!(terminal.row(0), "> o three !!");
+    terminal.mouse(0, 4, 0, true);
+    terminal.mouse(0, 4, 0, false);
+    assert_eq!(log.draft().with(Draft::cursor), 8);
+    assert_eq!(cursor(&terminal), (4, 0));
 }
 
 #[test]
@@ -239,7 +268,7 @@ fn a_click_in_an_input_box_puts_the_cursor_there() {
     log.draft()
         .update(|draft| draft.set_text("one\ntwo\nthree"));
     terminal.act(|| ());
-    assert_eq!(terminal.rows()[..2], ["> two     !!", "  three"]);
+    assert_eq!(terminal.rows()[..2], ["> two     !!", "  three  ┃"]);
     let click = |terminal: &mut Terminal, x, y| {
         terminal.mouse(0, x, y, true);
         terminal.mouse(0, x, y, false);
@@ -257,14 +286,14 @@ fn a_click_in_an_input_box_puts_the_cursor_there() {
 }
 
 fn menu(cx: &mut Scope, (log, rows): &(Log, u16)) -> Element {
-    let marked = cx.use_state(|| 0);
+    let marked = cx.use_state(|| None);
     let picked = log.clone();
     let choices = [
-        Choice::new("Yes"),
-        Choice::new("Always").hint("for cargo test"),
-        "No".into(),
+        Choice::new('y', "Yes"),
+        Choice::new('a', "Always").hint("for cargo test"),
+        Choice::new('n', "No"),
     ];
-    let select = Select::new(marked, choices, move |at| picked.say(at.to_string()));
+    let select = Select::new(marked, choices, move |value| picked.say(value.to_string()));
     let log = log.clone();
     View::column()
         .on_key(move |key| {
@@ -283,23 +312,31 @@ fn a_select_marks_and_picks() {
     let rows = |terminal: &Terminal| terminal.rows()[..3].to_vec();
     assert_eq!(
         rows(&terminal),
-        ["❯ 1. Yes", "  2. Always  for cargo test", ""]
+        [
+            "❯ 1. Yes                     ┃",
+            "  2. Always  for cargo test",
+            ""
+        ]
     );
     terminal.input(UP);
     assert_eq!(
         rows(&terminal),
-        ["  2. Always  for cargo test", "❯ 3. No", ""]
+        [
+            "  2. Always  for cargo test",
+            "❯ 3. No                      ┃",
+            ""
+        ]
     );
     terminal.input("\r");
     terminal.input(DOWN);
     terminal.input("\r");
-    assert_eq!(rows(&terminal)[0], "❯ 1. Yes");
+    assert_eq!(rows(&terminal)[0], "❯ 1. Yes                     ┃");
     terminal.input("2");
     assert_eq!(rows(&terminal)[1], "❯ 2. Always  for cargo test");
     // The hint is part of the choice.
     terminal.mouse(0, 20, 1, true);
     terminal.mouse(0, 20, 1, false);
-    assert_eq!(log.take(), ["2", "0", "1", "1"]);
+    assert_eq!(log.take(), ["n", "y", "a", "a"]);
     terminal.input("4");
     terminal.input("x");
     assert_eq!(log.take(), ["Text(\"4\")", "Text(\"x\")"]);
@@ -308,14 +345,14 @@ fn a_select_marks_and_picks() {
 /// An input box with suggestions that take the arrows and Enter.
 fn suggestions(cx: &mut Scope, log: &Log) -> Element {
     let draft = cx.use_state(Draft::default);
-    let marked = cx.use_state(|| 0);
+    let marked = cx.use_state(|| None);
     let text = draft.with(|draft| draft.text().to_owned());
     let names = ["/clear", "/copy", "/help"];
     let names = names.into_iter().filter(|name| name.starts_with(&text));
-    let names: Vec<_> = names.filter(|_| !text.is_empty()).collect();
-    let picked = names.clone();
-    let menu = Select::new(marked, names, move |at| {
-        draft.update(|draft| draft.set_text(picked[at]));
+    let names = names.filter(|_| !text.is_empty());
+    let names = names.map(|name| Choice::new(name, name));
+    let menu = Select::new(marked, names, move |name| {
+        draft.update(|draft| draft.set_text(name));
     })
     .focus(false);
     let log = log.clone();
@@ -324,7 +361,7 @@ fn suggestions(cx: &mut Scope, log: &Log) -> Element {
             log.say(format!("{:?}", key.code));
             Handled::Yes
         })
-        .child(Input::new(draft).on_key(menu.keys()))
+        .child(Input::new(draft).before_key(menu.keys()))
         .child(menu)
         .into()
 }
@@ -340,6 +377,14 @@ fn a_select_can_serve_an_input_box() {
     assert_eq!(terminal.rows()[..4], ["/c", "❯ /clear", "  /copy", ""]);
     assert_eq!(cursor(&terminal), (2, 0));
     terminal.input(DOWN);
+    // The mark stays with the choice, not with its place.
+    terminal.input("\u{7f}");
+    assert_eq!(
+        terminal.rows()[..4],
+        ["/", "  /clear", "❯ /copy", "  /help"]
+    );
+    terminal.input("co");
+    assert_eq!(terminal.rows()[..3], ["/co", "❯ /copy", ""]);
     terminal.input("\r");
     assert_eq!(terminal.rows()[..3], ["/copy", "❯ /copy", ""]);
     assert!(log.take().is_empty());
@@ -451,4 +496,73 @@ mod highlight {
         terminal.finish();
         assert_ne!(color(&terminal, "let"), PLAIN);
     }
+}
+
+/// What a program asks while people type, and the box they type in.
+fn interruption(
+    cx: &mut Scope,
+    (log, question): &(Log, Rc<RefCell<Option<State<bool>>>>),
+) -> Element {
+    let draft = cx.use_state(Draft::default);
+    let asks = cx.use_state(|| false);
+    let marked = cx.use_state(|| None);
+    *log.draft.borrow_mut() = Some(draft);
+    *question.borrow_mut() = Some(asks);
+    let picked = log.clone();
+    let choices = [Choice::new("yes", "Yes"), Choice::new("no", "No")];
+    let select = Select::new(marked, choices, move |answer| {
+        picked.say(answer);
+        asks.set(false);
+    });
+    let on_key = move |key: &KeyPress| {
+        if key.is("ctrl+o") {
+            asks.set(true);
+        } else if let Some(text) = key.text().filter(|_| asks.with(|&asks| asks)) {
+            draft.update(|draft| draft.insert(text));
+        } else {
+            return Handled::No;
+        }
+        Handled::Yes
+    };
+    View::column()
+        .on_key(on_key)
+        .children(
+            asks.get()
+                .then(|| View::column().guard().child(select.numbered())),
+        )
+        .child(Input::new(draft).focus(!asks.get()))
+        .into()
+}
+
+#[test]
+fn what_is_being_typed_does_not_answer_a_question_that_comes_up() {
+    let log = Log::default();
+    let question = Rc::default();
+    let root = component(interruption, (log.clone(), Rc::clone(&question)));
+    let mut terminal = Terminal::new(20, 6, Mode::Inline, root);
+    let asks = question.borrow().expect("the app has rendered");
+    let later = |terminal: &mut Terminal, millis| {
+        terminal.harness.advance(Duration::from_millis(millis));
+        terminal.sync();
+    };
+    terminal.input("in ");
+    terminal.act(|| asks.set(true));
+    assert_eq!(terminal.row(0), "❯ 1. Yes");
+    // The keys go on to the draft, however long that takes.
+    for key in ["1", " ", "o", "r", " ", "2"] {
+        terminal.input(key);
+        later(&mut terminal, 300);
+    }
+    terminal.input("\r");
+    assert!(log.take().is_empty());
+    log.draft()
+        .with(|draft| assert_eq!(draft.text(), "in 1 or 2"));
+    // Nothing for a while: people have seen it.
+    later(&mut terminal, 500);
+    terminal.input("2");
+    assert_eq!(log.take(), ["no"]);
+    // Who asks for it with a key need not wait.
+    terminal.input("\u{f}");
+    terminal.input("1");
+    assert_eq!(log.take(), ["yes"]);
 }

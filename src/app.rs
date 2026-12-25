@@ -27,6 +27,8 @@ const DRAG_SCROLL: Duration = Duration::from_millis(50);
 /// Text there can be selected too.
 const EDGE_DELAY: Duration = Duration::from_millis(300);
 const WHEEL_ROWS: i32 = 3;
+/// People who saw a question come up have stopped typing for this long.
+const CALM: Duration = Duration::from_millis(500);
 
 /// How to run an app.
 #[derive(Clone, Debug)]
@@ -82,6 +84,14 @@ struct DragScroll {
     due: Duration,
 }
 
+/// A guarded view that has the focus.
+struct Guard {
+    view: NodeId,
+    /// When it came up, or the last key was held back from it.
+    since: Duration,
+    is_up: bool,
+}
+
 pub(crate) struct App {
     // Dropped before the store its handles point into.
     tree: Tree,
@@ -101,6 +111,7 @@ pub(crate) struct App {
     parser: InputParser,
     escape_at: Option<Duration>,
     press: Option<Press>,
+    guard: Option<Guard>,
     framed_at: Option<Duration>,
     /// When the size changed, until a frame has been drawn for it.
     resized_at: Option<Duration>,
@@ -134,6 +145,7 @@ impl App {
             parser: InputParser::default(),
             escape_at: None,
             press: None,
+            guard: None,
             framed_at: None,
             resized_at: None,
             suspended: false,
@@ -172,10 +184,11 @@ impl App {
 
     pub(crate) fn input(&mut self, bytes: &[u8], now: Duration) {
         for event in self.parser.push(bytes) {
+            self.see_guard(now, false);
             match event {
                 InputEvent::Text(text) if self.is_answer(&text) => {}
-                InputEvent::Text(text) => self.key_bytes(&text),
-                InputEvent::Paste(text) => self.paste(&text),
+                InputEvent::Text(text) => self.key_bytes(&text, now),
+                InputEvent::Paste(text) => self.paste(&text, now),
                 InputEvent::Mouse(event) => self.mouse(event, now),
                 InputEvent::StringSequence(text) => {
                     self.is_answer(&text);
@@ -183,6 +196,7 @@ impl App {
             }
             // The next event meets what this one changed.
             self.tree.commit();
+            self.see_guard(now, true);
         }
         self.escape_at = self
             .parser
@@ -199,11 +213,33 @@ impl App {
         is_answer
     }
 
-    fn key_bytes(&mut self, bytes: &str) {
+    /// Takes note of a guarded view that came to have the focus. It lets
+    /// everything through if that is what a key or a click did.
+    fn see_guard(&mut self, now: Duration, by_input: bool) {
+        let view = self.tree.guard();
+        if view != self.guard.as_ref().map(|guard| guard.view) {
+            self.guard = view.map(|view| Guard {
+                view,
+                since: now,
+                is_up: !by_input,
+            });
+        }
+    }
+
+    /// The view that a key pressed now must not reach.
+    fn guarded(&mut self, now: Duration) -> Option<NodeId> {
+        let guard = self.guard.as_mut().filter(|guard| guard.is_up)?;
+        guard.is_up = now < guard.since + CALM;
+        guard.since = now;
+        guard.is_up.then_some(guard.view)
+    }
+
+    fn key_bytes(&mut self, bytes: &str, now: Duration) {
         let Some(key) = KeyPress::from_parsed(parse_keypress(bytes)) else {
             return;
         };
-        let handled = self.bubble(|look| look.on_key.as_ref().map(|f| f(&key)));
+        let guarded = self.guarded(now);
+        let handled = self.bubble(guarded, |look| look.on_key.as_ref().map(|f| f(&key)));
         if !handled && self.options.exit_on_ctrl_c && key.is("ctrl+c") {
             self.store.queue.request_exit(Ok(None));
         } else if !handled && key.is("ctrl+z") {
@@ -212,10 +248,11 @@ impl App {
         }
     }
 
-    fn paste(&mut self, text: &str) {
+    fn paste(&mut self, text: &str, now: Duration) {
         // Terminals send a line break as the Enter key does.
         let text = &*text.replace("\r\n", "\n").replace('\r', "\n");
-        let handled = self.bubble(|look| look.on_paste.as_ref().map(|f| f(text)));
+        let guarded = self.guarded(now);
+        let handled = self.bubble(guarded, |look| look.on_paste.as_ref().map(|f| f(text)));
         if !handled {
             let key = KeyPress {
                 code: Code::Text(text.to_owned()),
@@ -223,17 +260,23 @@ impl App {
                 alt: false,
                 shift: false,
             };
-            self.bubble(|look| look.on_key.as_ref().map(|f| f(&key)));
+            self.bubble(guarded, |look| look.on_key.as_ref().map(|f| f(&key)));
         }
     }
 
-    /// Offers an event to the focused view and then those around it.
-    fn bubble(&self, offer: impl Fn(&super::element::Look) -> Option<Handled>) -> bool {
+    /// Offers an event to the focused view and then those around it, or only
+    /// to those around the `guarded` one.
+    fn bubble(
+        &self,
+        guarded: Option<NodeId>,
+        offer: impl Fn(&super::element::Look) -> Option<Handled>,
+    ) -> bool {
         let Some(focused) = self.tree.focused() else {
             return false;
         };
         self.tree
-            .ancestors(focused)
+            .ancestors(guarded.unwrap_or(focused))
+            .skip(usize::from(guarded.is_some()))
             .filter_map(|id| self.tree.look(id))
             .any(|look| offer(look) == Some(Handled::Yes))
     }
@@ -474,7 +517,10 @@ impl App {
         if self.escape_at.is_some_and(|due| due <= now) {
             self.escape_at = None;
             if let Some(escape) = self.parser.flush_pending_escape() {
-                self.key_bytes(&escape);
+                self.see_guard(now, false);
+                self.key_bytes(&escape, now);
+                self.tree.commit();
+                self.see_guard(now, true);
             }
         }
         self.store.queue.drain();
@@ -497,6 +543,8 @@ impl App {
             self.frame();
             // Items mounted by the frame run their effects now.
             self.tree.commit();
+            // From now on people can see it.
+            self.see_guard(now, false);
             self.ask(now);
         }
         let frame = self.frame_due(now);

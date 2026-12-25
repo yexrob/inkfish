@@ -1,9 +1,8 @@
-use std::cell::Cell;
 use std::rc::Rc;
 
 use super::Draft;
-use crate::text::Editing;
-use crate::{Element, Handled, KeyPress, Scope, State, Style, Text, View, component};
+use crate::text::{Editing, Pane};
+use crate::{Element, Handled, KeyPress, Scope, State, Style, Text, View, Wrap, component};
 
 type KeyHandler = Rc<dyn Fn(&KeyPress) -> Handled>;
 
@@ -24,12 +23,12 @@ pub struct Input {
     rows: Option<u16>,
     focus: bool,
     style: Style,
-    on_key: Option<KeyHandler>,
+    before_key: Option<KeyHandler>,
 }
 
 impl PartialEq for Input {
     fn eq(&self, other: &Self) -> bool {
-        let same_handler = match (&self.on_key, &other.on_key) {
+        let same_handler = match (&self.before_key, &other.before_key) {
             (Some(one), Some(other)) => Rc::ptr_eq(one, other),
             (None, None) => true,
             _ => false,
@@ -44,7 +43,8 @@ impl PartialEq for Input {
 }
 
 impl Input {
-    /// A box for one line. Line breaks pasted into it become spaces.
+    /// A box for one line. What does not fit scrolls sideways, and line breaks
+    /// pasted into it become spaces.
     pub fn new(draft: State<Draft>) -> Self {
         Self {
             draft,
@@ -52,12 +52,12 @@ impl Input {
             rows: None,
             focus: true,
             style: Style::new(),
-            on_key: None,
+            before_key: None,
         }
     }
 
     /// Lets the text have several lines, and the box grow up to `rows` rows.
-    /// What is more scrolls.
+    /// What is more scrolls, with a scrollbar beside it.
     ///
     /// Alt+Enter, Ctrl+J, Shift+Enter in terminals that tell it from Enter,
     /// and Enter after a backslash begin a new line.
@@ -86,9 +86,10 @@ impl Input {
     }
 
     /// Offers every key to `f` before the box takes it, such as the arrows
-    /// while suggestions are on the screen.
-    pub fn on_key(mut self, f: impl Fn(&KeyPress) -> Handled + 'static) -> Self {
-        self.on_key = Some(Rc::new(f));
+    /// while suggestions are on the screen. Keys the box has no use for are
+    /// for [`View::on_key`] of a view around it.
+    pub fn before_key(mut self, f: impl Fn(&KeyPress) -> Handled + 'static) -> Self {
+        self.before_key = Some(Rc::new(f));
         self
     }
 }
@@ -100,16 +101,16 @@ impl From<Input> for Element {
 }
 
 fn show(cx: &mut Scope, input: &Input) -> Element {
-    let columns = cx.use_memo((), || Cell::new(usize::MAX));
+    let pane = cx.use_memo((), Pane::default);
     let Input {
         draft,
         rows,
         focus,
-        ref on_key,
+        ref before_key,
         ..
     } = *input;
     let editing = Editing {
-        columns: columns.clone(),
+        pane: pane.clone(),
         on_click: Box::new(move |offset| draft.update(|draft| draft.move_to(offset))),
     };
     let text = draft.with(|draft| {
@@ -119,17 +120,18 @@ fn show(cx: &mut Scope, input: &Input) -> Element {
             Text::new(draft.text()).style(input.style.clone())
         };
         text.cursor(focus.then_some(draft.cursor()))
+            .wrap(rows.map_or(Wrap::Clip, |_| Wrap::Word))
             .editing(editing)
     });
-    let first = on_key.clone();
+    let before_key = before_key.clone();
     let on_key = move |key: &KeyPress| {
-        if first
+        if before_key
             .as_ref()
-            .is_some_and(|first| first(key) == Handled::Yes)
+            .is_some_and(|before_key| before_key(key) == Handled::Yes)
         {
             return Handled::Yes;
         }
-        let columns = rows.map(|_| columns.get());
+        let columns = rows.map(|_| pane.columns.get());
         if draft.change(|draft| draft.key(key, columns)) {
             Handled::Yes
         } else {
@@ -143,10 +145,11 @@ fn show(cx: &mut Scope, input: &Input) -> Element {
         });
         Handled::Yes
     };
-    View::column()
-        .full_width()
-        .max_height(rows.unwrap_or(1))
-        .clip()
+    let view = match rows {
+        Some(rows) => View::column().max_height(rows).scrollbar(),
+        None => View::column().max_height(1).clip(),
+    };
+    view.full_width()
         .focus(focus)
         .on_key(on_key)
         .on_paste(on_paste)

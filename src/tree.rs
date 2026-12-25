@@ -704,8 +704,9 @@ impl Tree {
     }
 
     /// Rows to move the content of a clipped view up by so that what matters
-    /// in it shows: as before, or no further than it takes.
-    pub(crate) fn scroll_into_view(&mut self, view: NodeId) -> i32 {
+    /// in it shows: as before, or no further than it takes. Also returns how
+    /// many rows the content has.
+    pub(crate) fn scroll_into_view(&mut self, view: NodeId) -> (i32, i32) {
         let inside = self.inside(view);
         let height = inside.height();
         let wanted = self
@@ -720,7 +721,7 @@ impl Tree {
         });
         let scroll = scroll.max(0);
         self.node_mut(view).scroll = scroll;
-        scroll
+        (scroll, bottom)
     }
 
     /// The first rows `find` names below a node, which is at `y`. It names
@@ -757,8 +758,10 @@ impl Tree {
             return None;
         };
         let editing = text.text.edited()?.clone();
-        let (lines, content) = text.lines(text.text.inside(rect).width());
-        let offset = lines.cursor_at(content, y.max(0) as usize, x.max(0) as usize);
+        let columns = text.text.inside(rect).width() as usize;
+        let lines = text.shape.at(&text.text, columns);
+        let x = x.max(0) + text.text.scroll(lines, columns);
+        let offset = lines.cursor_at(text.text.content(), y.max(0) as usize, x as usize);
         Some((editing, offset))
     }
 
@@ -839,6 +842,12 @@ impl Tree {
         let (mut focused, mut listening) = (None, None);
         self.find_focus(self.root, &mut focused, &mut listening);
         focused.or(listening)
+    }
+
+    /// The outermost view that guards what is focused.
+    pub(crate) fn guard(&self) -> Option<NodeId> {
+        let guards = |&id: &NodeId| self.look(id).is_some_and(|look| look.guard);
+        self.ancestors(self.focused()?).filter(guards).last()
     }
 
     fn find_focus(&self, id: NodeId, focused: &mut Option<NodeId>, listening: &mut Option<NodeId>) {

@@ -65,10 +65,27 @@ impl Spans {
     }
 }
 
+/// Where an input box shows its text, once drawn.
+#[derive(Debug)]
+pub(crate) struct Pane {
+    /// How many columns wide it is.
+    pub(crate) columns: Cell<usize>,
+    /// Columns of a text for one line that are out of sight on the left.
+    left: Cell<usize>,
+}
+
+impl Default for Pane {
+    fn default() -> Self {
+        Self {
+            columns: Cell::new(usize::MAX),
+            left: Cell::new(0),
+        }
+    }
+}
+
 /// What an input box and its text tell each other.
 pub(crate) struct Editing {
-    /// The columns the text breaks at, once drawn.
-    pub(crate) columns: Rc<Cell<usize>>,
+    pub(crate) pane: Rc<Pane>,
     /// Gets the place in the text that was clicked.
     pub(crate) on_click: Box<dyn Fn(usize)>,
 }
@@ -303,6 +320,26 @@ impl Text {
 
     pub(crate) fn lines(&self, columns: usize) -> Lines {
         Lines::new(&self.content, columns, self.wrap)
+    }
+
+    /// Columns of `lines` out of sight on the left when they show in
+    /// `columns`: as many as it takes to have the cursor of an input box in
+    /// sight.
+    pub(crate) fn scroll(&self, lines: &Lines, columns: usize) -> i32 {
+        let (Some(editing), Some(cursor)) = (&self.editing, self.cursor) else {
+            return 0;
+        };
+        if self.wrap != Wrap::Clip {
+            return 0;
+        }
+        let cursor = floor_offset(&self.content, cursor);
+        let row = lines.row_of(cursor);
+        let column = lines.column_on(&self.content, row, cursor);
+        let left = editing.pane.left.get();
+        let left = left.max(column.saturating_sub(columns)).min(column);
+        let left = left.min((lines.rows[row].width as usize).saturating_sub(columns));
+        editing.pane.left.set(left);
+        left as i32
     }
 }
 

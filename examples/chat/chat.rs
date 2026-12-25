@@ -26,7 +26,7 @@ pub enum Entry {
         file: &'static str,
         patch: &'static str,
     },
-    /// Why the answer above ends.
+    /// What the app itself has to say, such as why an answer ends.
     Note(&'static str),
 }
 
@@ -96,7 +96,7 @@ pub fn entry(entry: &Entry) -> Element {
             (!output.is_empty()).then(|| {
                 View::column()
                     .padding_x(2)
-                    .child(Text::new(output.as_str()).dim().sealed(output.len()))
+                    .child(Text::new(output.as_str()).sealed(output.len()))
             }),
         ),
         Entry::Edit { file, patch } => {

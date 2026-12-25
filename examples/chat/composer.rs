@@ -11,7 +11,7 @@ use crate::chat::{Chat, Entry};
 
 const DRAFT_ROWS: u16 = 8;
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 enum Command {
     Copy,
     Search,
@@ -28,12 +28,20 @@ const COMMANDS: [(&str, &str, Command); 5] = [
     ("/quit", "leave the chat", Command::Quit),
 ];
 
+/// What to answer when the assistant asks to run a command.
+#[derive(Clone, Copy, PartialEq)]
+enum Answer {
+    Once,
+    Always,
+    No,
+}
+
 #[derive(Clone, Copy, PartialEq)]
 pub struct Composer {
     pub chat: Chat,
 }
 
-/// What was sent before, to send again.
+/// What was sent or dropped before, to send again.
 #[derive(Default)]
 struct Past {
     sent: Vec<String>,
@@ -44,6 +52,11 @@ struct Past {
 }
 
 impl Past {
+    fn push(&mut self, text: String) {
+        self.back = 0;
+        self.sent.push(text);
+    }
+
     fn step(&mut self, back: usize, draft: &str) -> Option<String> {
         if self.back == 0 {
             draft.clone_into(&mut self.kept);
@@ -66,9 +79,11 @@ struct Desk {
     query: State<Draft>,
     searching: State<bool>,
     /// The command to run, of those the draft may mean.
-    marked: State<usize>,
+    command: State<Option<Command>>,
+    /// Esc has put the commands away, until the draft changes.
+    is_plain: State<bool>,
     /// The answer to the assistant's question.
-    choice: State<usize>,
+    answer: State<Option<Answer>>,
     /// The app ends; only the conversation stays on the screen.
     closing: State<bool>,
 }
@@ -80,8 +95,9 @@ pub fn composer(cx: &mut Scope, &Composer { chat }: &Composer) -> Element {
         past: cx.use_state(Past::default),
         query: cx.use_state(Draft::default),
         searching: cx.use_state(|| false),
-        marked: cx.use_state(|| 0),
-        choice: cx.use_state(|| 0),
+        command: cx.use_state(|| None),
+        is_plain: cx.use_state(|| false),
+        answer: cx.use_state(|| None),
         closing: cx.use_state(|| false),
     };
     let app = cx.use_app();
@@ -103,6 +119,8 @@ pub fn composer(cx: &mut Scope, &Composer { chat }: &Composer) -> Element {
         (desk.permission(&command), Activity::Asking)
     } else if chat.assistant.is_busy() {
         (desk.message_box(app), Activity::Answering)
+    } else if !desk.draft.with(Draft::is_empty) {
+        (desk.message_box(app), Activity::Drafting)
     } else {
         (desk.message_box(app), Activity::None)
     };
@@ -116,29 +134,54 @@ pub fn composer(cx: &mut Scope, &Composer { chat }: &Composer) -> Element {
 
 impl Desk {
     fn message_box(self, app: AppHandle) -> View {
-        let commands = self.draft.with(|draft| matching(draft.text()));
-        let is_open = !commands.is_empty();
-        let choices: Vec<Choice> = commands
-            .iter()
-            .map(|&(name, hint, _)| Choice::new(name).hint(hint))
-            .collect();
-        let run = move |at: usize| {
-            self.draft.update(|draft| draft.set_text(""));
-            self.marked.set(0);
-            self.run(commands[at].2, &app);
+        let commands = if self.is_plain.get() {
+            Vec::new()
+        } else {
+            self.draft.with(|draft| matching(draft.text()))
         };
-        let menu = Select::new(self.marked, choices, run).focus(false);
+        let is_open = !commands.is_empty();
+        let choices = commands
+            .iter()
+            .map(|&(name, hint, command)| Choice::new(command, name).hint(hint));
+        let run = move |command| {
+            self.draft.update(|draft| draft.set_text(""));
+            self.run(command, &app);
+        };
+        let menu = Select::new(self.command, choices, run).focus(false);
         let menu_keys = menu.keys();
-        let input = Input::new(self.draft)
-            .rows(DRAFT_ROWS)
-            .placeholder("Ask anything, or / for commands")
-            .on_key(move |key| {
-                self.chat.notice.set("");
-                menu_keys(key)
-            });
+        let before_key = move |key: &KeyPress| {
+            self.chat.notice.set("");
+            if menu_keys(key) == Handled::Yes {
+                return Handled::Yes;
+            }
+            if is_open && key.is("esc") {
+                self.is_plain.set(true);
+                return Handled::Yes;
+            }
+            if is_open && key.is("tab") {
+                let marked = self.command.with(|marked| *marked);
+                let marked = commands
+                    .iter()
+                    .find(|(.., command)| Some(*command) == marked);
+                let (name, ..) = marked.unwrap_or(&commands[0]);
+                self.draft.update(|draft| draft.set_text(name));
+                return Handled::Yes;
+            }
+            // Another draft has another best match.
+            self.command.set(None);
+            self.is_plain.set(false);
+            Handled::No
+        };
         View::column()
             .children(is_open.then(|| View::column().padding_x(2).child(menu)))
-            .child(framed("› ", Color::Cyan, input, String::new()))
+            .child(self.draft_box(|input| input.before_key(before_key)))
+    }
+
+    fn draft_box(self, with: impl FnOnce(Input) -> Input) -> View {
+        let input = Input::new(self.draft)
+            .rows(DRAFT_ROWS)
+            .placeholder("Ask anything, or / for commands");
+        framed("› ", Color::Cyan, with(input), String::new())
     }
 
     fn search_box(self, info: &ListInfo) -> View {
@@ -146,19 +189,26 @@ impl Desk {
         framed("/ ", Color::Yellow, input, matches(info))
     }
 
+    /// The question, and below it what was being typed when it came up.
     fn permission(self, command: &str) -> View {
         let assistant = self.chat.assistant;
-        let choices = ["Yes", "Yes, and don't ask again", "No"];
-        let pick = move |at| {
-            self.choice.set(0);
-            match at {
-                0 => assistant.allow(false),
-                1 => assistant.allow(true),
-                _ => assistant.stop("Not allowed"),
+        let choices = [
+            Choice::new(Answer::Once, "Yes"),
+            Choice::new(Answer::Always, "Yes, and don't ask again"),
+            Choice::new(Answer::No, "No"),
+        ];
+        let pick = move |answer| {
+            self.answer.set(None);
+            match answer {
+                Answer::Once => assistant.allow(false),
+                Answer::Always => assistant.allow(true),
+                Answer::No => assistant.stop("Not allowed"),
             }
         };
-        View::column()
-            .border(BorderStyle::Round, Style::new().fg(Color::Yellow))
+        let waiting = Style::new().fg(Color::Yellow);
+        let question = View::column()
+            .guard()
+            .border(BorderStyle::Round, waiting.clone())
             .padding_x(1)
             .gap(1)
             .child(
@@ -167,10 +217,14 @@ impl Desk {
                     .child(View::row().padding_x(2).child(command)),
             )
             .child(
-                Select::new(self.choice, choices, pick)
+                Select::new(self.answer, choices, pick)
                     .numbered()
-                    .color(Color::Yellow),
-            )
+                    .mark_style(waiting.bold()),
+            );
+        let is_typing = !self.draft.with(Draft::is_empty);
+        View::column()
+            .child(question)
+            .children(is_typing.then(|| self.draft_box(|input| input.focus(false))))
     }
 
     /// Takes what the box and the lists have no use for.
@@ -179,8 +233,7 @@ impl Desk {
         let list = chat.list;
         chat.notice.set("");
         if key.is("ctrl+c") {
-            self.closing.set(true);
-            return Handled::No;
+            return self.back_out();
         }
         if navigate(key, list) {
             return Handled::Yes;
@@ -206,6 +259,11 @@ impl Desk {
             } else {
                 return Handled::No;
             }
+        } else if chat.assistant.question().is_some() {
+            // It takes the keys it knows; the rest are for the draft.
+            self.draft.update(|draft| {
+                draft.key(key, None);
+            });
         } else if key.is("enter") {
             self.send(app.clone());
         } else if key.is("up") {
@@ -218,10 +276,33 @@ impl Desk {
         Handled::Yes
     }
 
+    /// Ctrl+C: drops the draft, or else stops the answer, or else quits.
+    fn back_out(self) -> Handled {
+        let assistant = self.chat.assistant;
+        if self.searching.get() {
+            self.searching.set(false);
+        } else if !self.draft.with(Draft::is_empty) {
+            self.draft.update(|draft| {
+                let text = draft.take();
+                self.past.update(|past| past.push(text));
+            });
+        } else if assistant.is_busy() {
+            assistant.stop("Stopped");
+        } else {
+            self.closing.set(true);
+            return Handled::No;
+        }
+        Handled::Yes
+    }
+
     fn send(self, app: AppHandle) {
         let Self { chat, .. } = self;
         let text = self.draft.with(|draft| draft.text().trim().to_owned());
         if text.is_empty() {
+            return;
+        }
+        if is_command(&text) && !self.is_plain.get() {
+            chat.notice.set("no such command, esc and enter to send it");
             return;
         }
         if chat.assistant.is_busy() {
@@ -229,10 +310,8 @@ impl Desk {
             return;
         }
         self.draft.update(|draft| draft.set_text(""));
-        self.past.update(|past| {
-            past.back = 0;
-            past.sent.push(text.clone());
-        });
+        self.is_plain.set(false);
+        self.past.update(|past| past.push(text.clone()));
         chat.feed.push_sealed(Entry::User(text));
         chat.list.to_end();
         chat.assistant.answer(app);
@@ -263,7 +342,11 @@ impl Desk {
             Command::Clear if chat.assistant.is_busy() => {
                 chat.notice.set("not while it answers");
             }
-            Command::Clear => chat.feed.clear(),
+            Command::Clear => {
+                chat.feed.clear();
+                // Inline, what the terminal has in its history stays there.
+                chat.feed.push_sealed(Entry::Note("A new conversation"));
+            }
             Command::Quit => {
                 self.closing.set(true);
                 app.exit();
@@ -310,6 +393,12 @@ fn matching(draft: &str) -> Vec<(&'static str, &'static str, Command)> {
         .collect()
 }
 
+/// Whether `text` looks like a command, and not like a path or a sentence.
+fn is_command(text: &str) -> bool {
+    let name = text.strip_prefix('/');
+    name.is_some_and(|name| name.chars().all(|c| c.is_ascii_lowercase()))
+}
+
 fn navigate(key: &KeyPress, list: ListHandle) -> bool {
     if key.is("pageup") {
         list.scroll_pages(-1.0);
@@ -349,6 +438,7 @@ fn matches(info: &ListInfo) -> String {
 
 enum Activity {
     None,
+    Drafting,
     Answering,
     Asking,
     Searching,
@@ -363,6 +453,12 @@ fn status(activity: &Activity, mode: Mode, news: &'static str) -> View {
     let dot = |style: &Style| Element::from(Text::new("●").style(style.clone()));
     let ready = Style::new().fg(Color::Green);
     let (sign, state, style, hints) = match activity {
+        Activity::Drafting => (
+            dot(&ready),
+            "ready",
+            ready,
+            format!("enter send  ctrl+c clear  {other}"),
+        ),
         Activity::None => (
             dot(&ready),
             "ready",

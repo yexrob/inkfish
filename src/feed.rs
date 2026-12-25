@@ -166,6 +166,10 @@ impl<T: 'static> Feed<T> {
     }
 
     /// Takes every item out.
+    ///
+    /// Inline, what the terminal already has in its history stays there. Say
+    /// in a new item that the conversation starts over, or people will think
+    /// that nothing happened.
     pub fn clear(self) {
         let removed = self.change(|mut items| {
             items.revision += 1;

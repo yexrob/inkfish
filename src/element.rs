@@ -250,7 +250,9 @@ pub(crate) struct Look {
     pub(crate) rule: Option<(char, Style)>,
     pub(crate) bg: Option<Color>,
     pub(crate) clip: bool,
+    pub(crate) scrollbar: bool,
     pub(crate) focus: bool,
+    pub(crate) guard: bool,
     pub(crate) reveal: bool,
     pub(crate) sealed: Option<usize>,
     pub(crate) on_key: Option<KeyHandler>,
@@ -448,6 +450,15 @@ impl View {
         self
     }
 
+    /// Clips the view, and draws a scrollbar beside the content when some of
+    /// it is out of sight. It has a column of its own on the right, or the
+    /// border there.
+    pub fn scrollbar(mut self) -> Self {
+        self.look.scrollbar = true;
+        self.layout.border.right = cells(1);
+        self.clip()
+    }
+
     /// Whether a clipped view around this one moves its content to show it.
     pub fn reveal(mut self, reveal: bool) -> Self {
         self.look.reveal = reveal;
@@ -501,6 +512,9 @@ impl View {
     fn drop_border(&mut self) {
         if self.look.border.take().is_some() {
             self.layout.border = Rect::zero();
+            if self.look.scrollbar {
+                self.layout.border.right = cells(1);
+            }
         }
     }
 
@@ -514,6 +528,18 @@ impl View {
     /// last one in the tree gets them.
     pub fn focus(mut self, focus: bool) -> Self {
         self.look.focus = focus;
+        self
+    }
+
+    /// Keeps what people were typing already from answering a question that
+    /// just came up.
+    ///
+    /// When key presses begin to go here, or to a view inside, for another
+    /// reason than a key or a click, this first waits until none has come for
+    /// half a second. Those that come before pass it by and go to the views
+    /// around it, which can add them to what was being typed.
+    pub fn guard(mut self) -> Self {
+        self.look.guard = true;
         self
     }
 
