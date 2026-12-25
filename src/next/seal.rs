@@ -87,10 +87,11 @@ impl Tree {
                 Some(y + self.bottom(children).unwrap_or(0))
             }
             End::Byte(offset) => {
-                let width = self.is_host(id).then(|| self.rect(id).width())?;
+                let rect = self.is_host(id).then(|| self.rect(id))?;
                 let Kind::Text(text) = &mut self.node_mut(id).kind else {
                     return None;
                 };
+                let width = text.text.beside_gutter(rect).width();
                 Some(y + text.lines(width).0.row_of(offset) as i32)
             }
         }

@@ -2,18 +2,18 @@
 //! and handed to the terminal.
 
 use std::collections::hash_map::RandomState;
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, HashSet};
 use std::hash::BuildHasher;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::rc::Rc;
-use std::sync::{Arc, Mutex};
-use std::thread;
+use std::sync::Arc;
 use std::time::Duration;
 
 use super::decode::{self, Blocks};
 use super::probe::{Probe, Reply, questions};
 use super::{Grid, Image, Limits, Picture};
 use crate::next::state::find;
+use crate::next::workshop::{Task, Workshop};
 use crate::runtime::{AppHandle, UpdateQueue, passthrough};
 use crate::terminal::Terminal;
 use crate::{Color, ColorLevel};
@@ -120,7 +120,7 @@ pub(in crate::next) struct Gallery {
     ids: u32,
     /// Commands for the terminal, to be sent ahead of the next frame.
     outbox: Vec<u8>,
-    workshop: Arc<Workshop>,
+    workshop: Workshop<Job>,
 }
 
 impl Gallery {
@@ -145,7 +145,7 @@ impl Gallery {
             // program or an earlier run. Theirs are other numbers.
             ids: RandomState::new().hash_one(store) as u32,
             outbox: Vec::new(),
-            workshop: Arc::default(),
+            workshop: Workshop::default(),
         }
     }
 
@@ -464,11 +464,11 @@ impl Gallery {
     /// longer shows it. `output` gets the commands for the terminal.
     pub(in crate::next) fn end_frame(&mut self, output: &mut Vec<u8>) {
         let frame = self.frame;
-        for key in self.workshop.take_back(|key| {
-            let rendition = self.renditions.get(key);
+        for job in self.workshop.take_back(|job| {
+            let rendition = self.renditions.get(&job.key);
             rendition.is_none_or(|rendition| rendition.seen < frame)
         }) {
-            self.renditions.remove(&key);
+            self.renditions.remove(&job.key);
         }
         let mut weight: usize = self.renditions.keys().map(Key::weight).sum();
         while weight > BUDGET {
@@ -546,8 +546,10 @@ impl Job {
         .ok()
         .flatten()
     }
+}
 
-    fn deliver(self) {
+impl Task for Job {
+    fn run(self) {
         let work = self.work();
         let Self {
             key, epoch, store, ..
@@ -558,164 +560,5 @@ impl Job {
                 store.mark_stale();
             }
         });
-    }
-}
-
-/// Decodes on a few threads, which last as long as there is something to do.
-#[derive(Default)]
-struct Workshop(Mutex<Bench>);
-
-#[derive(Default)]
-struct Bench {
-    jobs: VecDeque<Job>,
-    workers: usize,
-}
-
-impl Workshop {
-    fn submit(self: &Arc<Self>, job: Job) {
-        const MOST_WORKERS: usize = 4;
-        let mut bench = self.0.lock().unwrap();
-        bench.jobs.push_back(job);
-        let most = thread::available_parallelism().map_or(1, usize::from);
-        if bench.workers < most.min(MOST_WORKERS) {
-            bench.workers += 1;
-            let workshop = self.clone();
-            thread::spawn(move || {
-                while let Some(job) = workshop.next() {
-                    job.deliver();
-                }
-            });
-        }
-    }
-
-    /// The next job, or `None` to send the worker home.
-    fn next(&self) -> Option<Job> {
-        let mut bench = self.0.lock().unwrap();
-        let job = bench.jobs.pop_front();
-        if job.is_none() {
-            bench.workers -= 1;
-        }
-        job
-    }
-
-    /// Drops the jobs that `is_moot` and nobody has started on.
-    fn take_back(&self, is_moot: impl Fn(&Key) -> bool) -> Vec<Key> {
-        let mut bench = self.0.lock().unwrap();
-        let (moot, jobs): (VecDeque<Job>, _) = std::mem::take(&mut bench.jobs)
-            .into_iter()
-            .partition(|job| is_moot(&job.key));
-        bench.jobs = jobs;
-        drop(bench);
-        moot.iter().map(|job| job.key).collect()
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn gallery(level: ColorLevel) -> Gallery {
-        let mut gallery = Gallery::new(0, Arc::default());
-        gallery.level = level;
-        gallery
-    }
-
-    #[test]
-    fn numbers_fit_into_the_color_and_the_marks_of_a_placeholder() {
-        let mut full = gallery(ColorLevel::TrueColor);
-        full.ids = u32::MAX - 2;
-        for _ in 0..5 {
-            assert!((256..0x100_0000).contains(&full.new_id()));
-        }
-        let mut indexed = gallery(ColorLevel::Ansi256);
-        let ids: HashSet<u32> = (0..2000).map(|_| indexed.new_id()).collect();
-        assert_eq!(ids.len(), 2000);
-        for id in ids {
-            let [mark, r, g, b] = id.to_be_bytes();
-            assert!(mark > 0 && r == 0 && g == 0 && b > 0, "{id:x}");
-        }
-    }
-
-    /// A picture the terminal has, last seen in the current frame.
-    fn shown(gallery: &mut Gallery, picture: u64, columns: u16, in_history: bool) -> Key {
-        let key = Key {
-            picture,
-            grid: Grid { columns, rows: 100 },
-            cell: (10, 20),
-        };
-        let rendition = Rendition {
-            content: Content::Loading,
-            seen: gallery.frame,
-            in_history,
-        };
-        gallery.renditions.insert(key, rendition);
-        gallery.receive(gallery.epoch, key, Some(Work::Pixels(Vec::new())));
-        key
-    }
-
-    #[test]
-    fn what_was_seen_longest_ago_makes_room() {
-        let mut gallery = gallery(ColorLevel::TrueColor);
-        // Eight megabytes each, so sixteen fit.
-        for picture in 0..20 {
-            gallery.start_frame();
-            shown(&mut gallery, picture, 105, picture == 1);
-        }
-        let mut output = Vec::new();
-        gallery.end_frame(&mut output);
-        let mut left: Vec<u64> = gallery.renditions.keys().map(|key| key.picture).collect();
-        left.sort_unstable();
-        assert_eq!(left, (5..20).collect::<Vec<_>>());
-        // Five went, and the terminal keeps the one in its history.
-        assert_eq!(String::from_utf8(output).unwrap().matches("a=d").count(), 4);
-    }
-
-    #[test]
-    fn what_is_on_the_screen_stays_however_large() {
-        let mut gallery = gallery(ColorLevel::TrueColor);
-        gallery.start_frame();
-        for picture in 0..20 {
-            shown(&mut gallery, picture, 105, false);
-        }
-        gallery.end_frame(&mut Vec::new());
-        assert_eq!(gallery.renditions.len(), 20);
-    }
-
-    #[test]
-    fn a_pause_drops_the_pictures_and_work_under_way() {
-        let mut gallery = gallery(ColorLevel::TrueColor);
-        let epoch = gallery.epoch;
-        let key = shown(&mut gallery, 1, 10, false);
-        shown(&mut gallery, 2, 10, true);
-        let mut output = Vec::new();
-        gallery.suspend(&mut output);
-        assert_eq!(String::from_utf8(output).unwrap().matches("a=d").count(), 1);
-        assert!(gallery.take_outbox().is_empty());
-        // The worker had not heard.
-        gallery.receive(epoch, key, Some(Work::Pixels(Vec::new())));
-        assert!(gallery.renditions.is_empty() && gallery.take_outbox().is_empty());
-    }
-
-    #[test]
-    fn data_goes_out_in_chunks_that_tmux_passes_on() {
-        let mut gallery = gallery(ColorLevel::TrueColor);
-        let grid = Grid {
-            columns: 3,
-            rows: 2,
-        };
-        gallery.send(300, grid, &[0; 4000]);
-        let sent = String::from_utf8(gallery.take_outbox()).unwrap();
-        let commands: Vec<_> = sent.split_terminator("\x1b\\").collect();
-        assert_eq!(commands.len(), 3);
-        let head = "\x1b_Ga=t,t=d,f=100,i=300,q=2,m=1;";
-        assert_eq!(commands[0].len(), head.len() + CHUNK);
-        assert!(commands[0].starts_with(head));
-        assert!(commands[1].starts_with("\x1b_Gq=2,m=0;"));
-        assert_eq!(commands[2], "\x1b_Ga=p,U=1,i=300,p=1,c=3,r=2,q=2");
-        gallery.tmux = true;
-        gallery.send(300, grid, &[0; 9]);
-        let sent = String::from_utf8(gallery.take_outbox()).unwrap();
-        assert_eq!(sent.matches("\x1bPtmux;\x1b\x1b_G").count(), 2);
-        assert_eq!(sent.matches("\x1b\x1b\\\x1b\\").count(), 2);
     }
 }

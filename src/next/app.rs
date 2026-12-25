@@ -553,9 +553,9 @@ impl App {
         self.answer_due()
     }
 
-    /// Whether pictures are being decoded.
-    pub(crate) fn is_decoding(&self) -> bool {
-        self.store.gallery.borrow().is_busy()
+    /// Whether pictures are being decoded or code is being colored.
+    pub(crate) fn is_preparing(&self) -> bool {
+        self.store.gallery.borrow().is_busy() || self.store.highlighter.borrow().is_busy()
     }
 
     // Frames
@@ -810,6 +810,7 @@ impl App {
             }
             gallery.is_last_frame();
             drop(gallery);
+            self.store.highlighter.borrow_mut().is_last_frame();
             if self.options.mode == Mode::Inline {
                 self.store.screen.set_mode(Mode::Inline);
                 self.read_size();

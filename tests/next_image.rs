@@ -94,7 +94,7 @@ fn a_terminal_with_graphics_gets_the_picture_before_the_cells_that_show_it() {
     let picture = Picture::new(png()).unwrap();
     let mut harness = start(Mode::Fullscreen, Image::new(&picture));
     harness.input(KITTY);
-    harness.wait_for_pictures();
+    harness.settle();
     let output = harness.take_output();
     let sent = output.find("f=100").expect("the picture is sent");
     assert!(sent < output.find('\u{10eeee}').expect("the picture is shown"));
@@ -107,7 +107,7 @@ fn other_terminals_show_half_blocks() {
     let picture = Picture::new(png()).unwrap();
     let mut harness = start(Mode::Fullscreen, Image::new(&picture));
     harness.input(NO_GRAPHICS);
-    harness.wait_for_pictures();
+    harness.settle();
     let mut parser = vt100::Parser::new(6, 20, 0);
     parser.process(harness.take_output().as_bytes());
     for (row, column) in [(0, 0), (0, 1), (1, 0), (1, 1)] {
@@ -125,7 +125,7 @@ fn a_broken_picture_is_described() {
     let picture = Picture::new(bytes).unwrap();
     let mut harness = start(Mode::Fullscreen, Image::new(&picture).alt("a cat"));
     harness.input(KITTY);
-    harness.wait_for_pictures();
+    harness.settle();
     assert_eq!(harness.rows()[0].trim_end(), "[a cat]");
 }
 
@@ -133,7 +133,7 @@ fn a_broken_picture_is_described() {
 fn a_final_item_reaches_the_history_with_its_picture() {
     let mut harness = start(Mode::Inline, component(album, Album::new()));
     harness.input(KITTY);
-    harness.wait_for_pictures();
+    harness.settle();
     assert!(placeholders(&harness.take_output()) >= 4);
     // What the history shows must outlive the app.
     assert!(!harness.finish().contains("a=d"));
@@ -144,10 +144,10 @@ fn a_silent_terminal_gets_half_blocks_after_a_while() {
     let picture = Picture::new(png()).unwrap();
     let mut harness = start(Mode::Fullscreen, Image::new(&picture));
     harness.advance(Duration::from_millis(900));
-    harness.wait_for_pictures();
+    harness.settle();
     assert!(!harness.take_output().contains('▀'));
     harness.advance(Duration::from_millis(200));
-    harness.wait_for_pictures();
+    harness.settle();
     assert_eq!(harness.take_output().matches('▀').count(), 4);
 }
 
@@ -182,7 +182,7 @@ fn each_screen_is_sent_its_own_pictures() {
     // Before the picture could go to the history.
     screen.set_mode(Mode::Fullscreen);
     harness.input(KITTY);
-    harness.wait_for_pictures();
+    harness.settle();
     let output = harness.take_output();
     let entered = output.find("\x1b[?1049h").expect("fullscreen");
     assert!(entered < output.find("f=100").expect("the picture is sent"));
@@ -209,7 +209,7 @@ fn inside_tmux_the_terminal_around_it_is_asked_and_told() {
     assert!(questions.contains(&wrapped(QUESTION)));
     assert!(questions.contains(&wrapped(LAST_QUESTION)));
     harness.input(KITTY);
-    harness.wait_for_pictures();
+    harness.settle();
     let output = harness.take_output();
     assert!(output.contains("\x1bPtmux;\x1b\x1b_Ga=t,t=d,f=100"));
     assert_eq!(placeholders(&output), 4);

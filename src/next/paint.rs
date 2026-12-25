@@ -2,6 +2,7 @@
 
 use super::cell::{Buffer, Pool, Rect, Tile};
 use super::element::Look;
+use super::highlight;
 use super::image::{Image, Shown};
 use super::list::Mark;
 use super::style::Style;
@@ -215,17 +216,64 @@ impl<'a> Painter<'a> {
         }
     }
 
-    fn text(&mut self, id: NodeId, rect: Rect, clip: Rect, marks: &[Mark]) {
+    /// Draws what stands left of a text at `rect`.
+    fn gutter(&mut self, id: NodeId, rect: Rect, clip: Rect) {
         let node = self.tree.text_mut(id);
+        let Some(gutter) = node.text.gutter().cloned() else {
+            return;
+        };
+        let inside = node.text.beside_gutter(rect);
+        let (lines, content) = node.lines(inside.width());
+        let rows = lines.rows.iter().enumerate();
+        let mut shown = rows
+            .skip((clip.y0 - rect.y0) as usize)
+            .take(clip.height() as usize)
+            .peekable();
+        let above = shown.peek().map_or(0, |(_, line)| line.range().start);
+        let mut line = content[..above].matches('\n').count();
+        let mut marks = Vec::new();
+        for (row, shown) in shown {
+            let start = shown.range().start;
+            // A row that does not begin a line goes on with one.
+            if start == 0 || content.as_bytes()[start - 1] == b'\n' {
+                line += usize::from(start > above);
+                marks.push((rect.y0 + row as i32, gutter.mark(line)));
+            }
+        }
+        let clip = Rect {
+            x1: clip.x1.min(inside.x0),
+            ..clip
+        };
+        for (y, (mark, style)) in marks {
+            let row = Rect::sized(rect.x0, y, rect.width(), 1);
+            self.line(&mark, &style, row, clip);
+        }
+    }
+
+    fn text(&mut self, id: NodeId, rect: Rect, clip: Rect, marks: &[Mark]) {
+        self.gutter(id, rect, clip);
+        let store = self.tree.store.clone();
+        let node = self.tree.text_mut(id);
+        let rect = node.text.beside_gutter(rect);
         let lines = node.shape.at(&node.text, rect.width() as usize);
         let content = node.text.content();
         let first = (clip.y0 - rect.y0) as usize;
         let last = ((clip.y1 - rect.y0) as usize).min(lines.rows.len());
-        for (offset, line) in lines.rows[first.min(last)..last].iter().enumerate() {
+        let shown = &lines.rows[first.min(last)..last];
+        if let (Some(code), Some(line)) = (node.text.code(), shown.last()) {
+            let mut highlighter = store.highlighter.borrow_mut();
+            highlighter.prepare(&mut node.sheet, code, line.range().end);
+        }
+        let sheet = node.sheet.as_ref().map(|sheet| sheet.borrow());
+        for (offset, line) in shown.iter().enumerate() {
             let y = clip.y0 + offset as i32;
             let mut column = 0;
             let mut brush = self.pool.brush(&Style::new());
-            for (range, style) in node.text.styles(line.range()) {
+            let pieces = node
+                .text
+                .styles(line.range())
+                .flat_map(|(range, style)| highlight::styles(sheet.as_deref(), range, style));
+            for (range, style) in pieces {
                 brush = self.pool.brush(&style);
                 for cluster in clusters(content, range) {
                     let width = cluster.width_at(column);

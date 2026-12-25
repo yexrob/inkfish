@@ -9,6 +9,7 @@ use std::rc::{Rc, Weak};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use super::highlight::Highlighter;
 use super::image::Gallery;
 use super::screen::{Mode, ScreenState};
 use super::timer::Timers;
@@ -35,6 +36,7 @@ pub(super) struct Store {
     pub(super) timers: Timers,
     pub(super) queue: Arc<UpdateQueue>,
     pub(super) gallery: RefCell<Gallery>,
+    pub(super) highlighter: RefCell<Highlighter>,
 }
 
 struct Slot {
@@ -56,6 +58,7 @@ impl Store {
             screen: ScreenState::new(mode, size),
             timers: Timers::default(),
             gallery: RefCell::new(Gallery::new(id, queue.clone())),
+            highlighter: RefCell::new(Highlighter::new(id, queue.clone())),
             queue,
         });
         STORES.with(|stores| stores.borrow_mut().insert(store.id, Rc::downgrade(&store)));

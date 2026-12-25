@@ -749,7 +749,7 @@ impl ListNode {
         let reached = begun.as_ref().map_or(0, |part| part.1);
         tree.sealed_place(root)
             .and_then(|place| Some((tree.rows_above(root, &place)?, place)))
-            .filter(|&(rows, _)| rows > reached && tree.prepare_images(root, rows))
+            .filter(|&(rows, _)| rows > reached && tree.prepare(root, rows))
             .map(|(rows, place)| (place, rows))
             .or(begun)
     }
@@ -771,7 +771,7 @@ impl ListNode {
     }
 
     /// The first item to show below the history: one that may still change,
-    /// or waits for its pictures.
+    /// or waits for its pictures or colors.
     fn first_live(&self) -> usize {
         let waits = |id| self.items.get(&id).is_some_and(|item| item.waits);
         self.first_unwritten(|index| {
@@ -788,7 +788,7 @@ impl ListNode {
 
     /// Once the live items are laid out, finds out which of the final ones
     /// can go to the history. What is there never changes again, so an item
-    /// is live until its pictures can be drawn. The first time, only about
+    /// is live until its pictures and colors are there. The first time, only about
     /// the last `limit` rows go there. Returns whether other items are live
     /// than before.
     pub(super) fn find_final(&mut self, tree: &mut Tree, me: NodeId, limit: usize) -> bool {
@@ -821,7 +821,7 @@ impl ListNode {
             let (root, height) = lay_out(self, tree, index);
             let id = self.spec.source.meta(index).id;
             let item = self.items.get_mut(&id).expect("laid out");
-            item.waits = !tree.prepare_images(root, height);
+            item.waits = !tree.prepare(root, height);
         }
         self.first_live() != live
     }

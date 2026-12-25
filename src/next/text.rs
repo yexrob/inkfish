@@ -6,6 +6,9 @@ use std::rc::Rc;
 
 use unicode_segmentation::UnicodeSegmentation;
 
+use super::cell::Rect;
+use super::gutter::{Gutter, Patch};
+use super::highlight::Code;
 use super::style::Style;
 use crate::Color;
 use crate::text::width::grapheme_width;
@@ -72,6 +75,9 @@ pub struct Text {
     rigid: bool,
     cursor: Option<usize>,
     sealed: Option<usize>,
+    gutter: Option<Rc<Gutter>>,
+    language: Option<Rc<str>>,
+    gaps: Rc<[usize]>,
 }
 
 impl Text {
@@ -86,7 +92,29 @@ impl Text {
             rigid: false,
             cursor: None,
             sealed: None,
+            gutter: None,
+            language: None,
+            gaps: Rc::default(),
         }
+    }
+
+    /// The lines a patch adds, removes and keeps, with their numbers and
+    /// signs beside them. Between two places in the file stands a `⋮`.
+    ///
+    /// `source` is a unified diff of one file, with or without a header,
+    /// which is not shown. `None` when it is anything else or incomplete.
+    /// Color the code with `Self::highlight`.
+    pub fn patch(source: &str) -> Option<Self> {
+        let Patch {
+            lines,
+            gutter,
+            hunks,
+        } = Patch::read(source)?;
+        Some(Self {
+            gutter: Some(Rc::new(gutter)),
+            gaps: hunks.into(),
+            ..Self::from(lines)
+        })
     }
 
     /// Lays `style` under the styles of the spans.
@@ -143,6 +171,54 @@ impl Text {
         self
     }
 
+    /// Shows a number beside each line, starting with `first`. They are no
+    /// part of the text: nothing selects, copies or finds them.
+    pub fn numbered(mut self, first: usize) -> Self {
+        self.gutter = Some(Rc::new(Gutter::numbers(first, &self.content)));
+        self
+    }
+
+    /// Colors the text as source code, in the colors of the terminal's own
+    /// palette. `language` is a name as after the fence of a code block, or
+    /// the name of a file.
+    ///
+    /// The text shows without them until they are worked out in the
+    /// background.
+    #[cfg(feature = "highlight")]
+    pub fn highlight(mut self, language: impl Into<Rc<str>>) -> Self {
+        if !self.gaps.is_empty() {
+            // The signs of a patch tell enough.
+            self.runs = Rc::default();
+        }
+        self.language = Some(language.into());
+        self
+    }
+
+    pub(super) fn code(&self) -> Option<Code<'_>> {
+        Some(Code {
+            language: self.language.as_ref()?,
+            source: &self.content,
+            gaps: &self.gaps,
+        })
+    }
+
+    pub(super) fn gutter(&self) -> Option<&Rc<Gutter>> {
+        self.gutter.as_ref()
+    }
+
+    pub(super) fn gutter_width(&self) -> usize {
+        self.gutter.as_ref().map_or(0, |gutter| gutter.width())
+    }
+
+    /// Where the lines are when the text with its gutter is at `rect`.
+    pub(super) fn beside_gutter(&self, rect: Rect) -> Rect {
+        let x0 = rect.x0 + self.gutter_width() as i32;
+        Rect {
+            x0: x0.min(rect.x1),
+            ..rect
+        }
+    }
+
     pub(super) fn content(&self) -> &str {
         &self.content
     }
@@ -166,6 +242,7 @@ impl Text {
     /// Whether both break into the same lines.
     pub(super) fn same_shape(&self, other: &Self) -> bool {
         self.wrap == other.wrap
+            && self.gutter_width() == other.gutter_width()
             && (Rc::ptr_eq(&self.content, &other.content) || self.content == other.content)
     }
 
@@ -536,7 +613,7 @@ impl Lines {
     }
 }
 
-/// The lines of one text at the widths layout asks about.
+/// The lines of one text at the widths layout asks about, without its gutter.
 #[derive(Default)]
 pub(super) struct Shape {
     natural: Option<Lines>,

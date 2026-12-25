@@ -6,6 +6,10 @@ mod components;
 mod element;
 mod event;
 mod feed;
+mod gutter;
+// Without the grammars no code gets a color, so nothing here is reached.
+#[cfg_attr(not(feature = "highlight"), allow(dead_code))]
+mod highlight;
 mod hooks;
 // Without the codecs no picture can be made, so nothing here is reached.
 #[cfg_attr(not(feature = "image"), allow(dead_code))]
@@ -23,6 +27,7 @@ mod text;
 mod timer;
 mod track;
 mod tree;
+mod workshop;
 
 pub use crate::driver::next::run;
 pub use app::Options;

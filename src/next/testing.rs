@@ -69,10 +69,10 @@ impl Harness {
         self.app.step(self.now);
     }
 
-    /// Waits until the pictures on the screen are decoded, which takes real
-    /// time, and draws them.
-    pub fn wait_for_pictures(&mut self) {
-        while self.app.is_decoding() {
+    /// Waits until the pictures on the screen are decoded and the code on it
+    /// has its colors, which takes real time, and draws them.
+    pub fn settle(&mut self) {
+        while self.app.is_preparing() {
             std::thread::sleep(Duration::from_millis(1));
             self.advance(Duration::from_millis(20));
         }

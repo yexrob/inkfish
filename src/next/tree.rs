@@ -12,6 +12,7 @@ use taffy::prelude::{
 
 use super::cell::Rect;
 use super::element::{Component, Content, Element, Look, View};
+use super::highlight::SheetRef;
 use super::hooks::{Hook, Scope};
 use super::image::Image;
 use super::list::ListNode;
@@ -58,6 +59,8 @@ pub(super) struct TextNode {
     pub(super) shape: Shape,
     /// Its place among the selectable texts of its list item.
     pub(super) ordinal: Option<u32>,
+    /// The colors of source code.
+    pub(super) sheet: Option<SheetRef>,
 }
 
 pub(super) struct ComponentNode {
@@ -240,23 +243,26 @@ impl Tree {
         }
     }
 
-    /// Whether every image of a laid out item that starts above row `rows` of
-    /// it can be drawn. Starts on those that cannot.
-    pub(super) fn prepare_images(&self, item: NodeId, rows: i32) -> bool {
+    /// Whether the first `rows` rows of a laid out item can be drawn as they
+    /// are to look: images are decoded, code has its colors. Starts on what
+    /// is missing.
+    pub(super) fn prepare(&mut self, item: NodeId, rows: i32) -> bool {
+        let store = self.store.clone();
         let mut ready = true;
-        for &child in &self.node(item).children {
-            let node = self.node(child);
-            let rect = node.layout.map(|_| self.rect(child));
+        for index in 0..self.node(item).children.len() {
+            let child = self.node(item).children[index];
+            let rect = self.is_host(child).then(|| self.rect(child));
             let rows = rows - rect.map_or(0, |rect| rect.y0);
             if rows <= 0 {
                 continue;
             }
-            ready &= match (&node.kind, rect) {
+            ready &= match (&mut self.node_mut(child).kind, rect) {
                 (Kind::Image(image), Some(rect)) => {
                     let area = (rect.width(), rect.height());
-                    self.store.gallery.borrow_mut().prepare(image, area)
+                    store.gallery.borrow_mut().prepare(image, area)
                 }
-                _ => self.prepare_images(child, rows),
+                (Kind::Text(text), Some(rect)) => text.prepare(rect, rows, &store),
+                _ => self.prepare(child, rows),
             };
         }
         ready
@@ -321,6 +327,7 @@ impl Tree {
                     text,
                     shape: Shape::default(),
                     ordinal: None,
+                    sheet: None,
                 });
                 self.new_layout(id, style);
             }
@@ -379,6 +386,11 @@ impl Tree {
                 node.text = text;
                 if !same {
                     node.shape = Shape::default();
+                }
+                if node.text.code().is_none() {
+                    node.sheet = None;
+                }
+                if !same {
                     self.outdate_layout(id);
                 }
             }
@@ -670,6 +682,7 @@ impl Tree {
                 let rect = self.rect(child);
                 let rect = Rect::sized(origin.0, origin.1, rect.width(), rect.height());
                 if is_selectable {
+                    let rect = self.text(child).beside_gutter(rect);
                     boxes.texts.push(TextBox { node: child, rect });
                 } else {
                     boxes.decor.push(rect.y0..rect.y1);
@@ -734,12 +747,12 @@ impl Tree {
 
     /// The row the cursor is on, if it is in this text.
     fn cursor_rows(&mut self, id: NodeId) -> Option<Range<i32>> {
-        let width = self.rect(id).width();
+        let rect = self.rect(id);
         let Kind::Text(text) = &mut self.node_mut(id).kind else {
             return None;
         };
         let offset = text.text.cursor_offset()?;
-        let (lines, content) = text.lines(width);
+        let (lines, content) = text.lines(text.text.beside_gutter(rect).width());
         let row = lines.row_of(floor_offset(content, offset)) as i32;
         Some(row..row + 1)
     }
@@ -834,7 +847,8 @@ impl Tree {
 }
 
 impl TextNode {
-    /// The rows at the width layout gave the text, and the text itself.
+    /// The rows at the width layout gave the text beside its gutter, and the
+    /// text itself.
     pub(super) fn lines(&mut self, width: i32) -> (&Lines, &str) {
         (
             self.shape.at(&self.text, width as usize),
@@ -842,17 +856,32 @@ impl TextNode {
         )
     }
 
-    fn measure(&mut self, known: Size<Option<f32>>, available: Size<AvailableSpace>) -> Size<f32> {
-        let columns = match (known.width, available.width) {
-            (Some(width), _) => width as usize,
-            (None, AvailableSpace::Definite(width)) => {
-                (width as usize).min(self.shape.natural_width(&self.text))
+    /// Whether the first `rows` rows of the text at `rect` have their colors.
+    fn prepare(&mut self, rect: Rect, rows: i32, store: &Store) -> bool {
+        let width = self.text.beside_gutter(rect).width() as usize;
+        let lines = self.shape.at(&self.text, width);
+        let last = lines.rows.iter().take(rows as usize).next_back();
+        match (self.text.code(), last) {
+            (Some(code), Some(line)) => {
+                let mut highlighter = store.highlighter.borrow_mut();
+                highlighter.prepare(&mut self.sheet, code, line.range().end)
             }
+            _ => true,
+        }
+    }
+
+    fn measure(&mut self, known: Size<Option<f32>>, available: Size<AvailableSpace>) -> Size<f32> {
+        let gutter = self.text.gutter_width();
+        let columns = match (known.width, available.width) {
+            (Some(width), _) => (width as usize).saturating_sub(gutter),
+            (None, AvailableSpace::Definite(width)) => (width as usize)
+                .saturating_sub(gutter)
+                .min(self.shape.natural_width(&self.text)),
             (None, AvailableSpace::MaxContent) => self.shape.natural_width(&self.text),
             (None, AvailableSpace::MinContent) => self.shape.min_width(&self.text),
         };
         Size {
-            width: known.width.unwrap_or(columns as f32),
+            width: known.width.unwrap_or((gutter + columns) as f32),
             height: known
                 .height
                 .unwrap_or_else(|| self.shape.at(&self.text, columns).rows.len() as f32),
