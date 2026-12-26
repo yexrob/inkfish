@@ -9,7 +9,7 @@ search, select and copy in it while it grows, and what is finished goes to the
 terminal's own scrollback, where it stays after the app has ended.
 
 > **Status:** an early alpha whose API still changes, so ask for the exact
-> version: `cargo add inkfish@=0.1.0-alpha.1`. inkfish is the rewrite of
+> version: `cargo add inkfish@=0.1.0-alpha.2`. inkfish is the rewrite of
 > [ink-rs](https://crates.io/crates/ink-rs), a port of Ink with a different API.
 
 ![A search jumps to question 12345 of 50,000. Then a command writes its output while the reader scrolls up in it, and the answer after it is drawn as Markdown while it arrives.](docs/media/long.gif)
