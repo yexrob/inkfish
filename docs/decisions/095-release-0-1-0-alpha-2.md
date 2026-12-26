@@ -1,8 +1,8 @@
 # 发布 inkfish 0.1.0-alpha.2
 
 - 日期：2026-12-26
-- 状态：实施中
-- 提交：
+- 状态：已实施
+- 提交：`3dc9621` chore: release 0.1.0-alpha.2
 - Brief：无，主 agent 自己做
 
 ## 背景
@@ -36,4 +36,8 @@ Claude 定怎么做：
 
 ## 结果
 
-（待填）
+- `main` 快进到 `a7330f1`，首页的两张图都能完整取到。
+- `3dc9621` 改版本号和 README。`cargo publish --dry-run` 通过，开全部特性。
+- 试发时提示 `Cargo.lock` 里的 `serde` 1.0.229 已被撤回，它是 `syntect` 带来的。用这个库的项目不看我们的 `Cargo.lock`，会解析到 1.0.230，编译通过。锁文件这次没有动。
+- `cargo publish` 成功。在一个新项目里从 crates.io 装下来，开全部特性，编译 README 里的例子通过。
+- crates.io 页面上的图片地址指向默认分支。GitHub 偶尔对它们返回 503，再取就好。
